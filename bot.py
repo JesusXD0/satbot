@@ -118,18 +118,6 @@ class Bot(discord.Client):
 client = Bot()
 
 
-@client.tree.command(name="probar_bienvenida", description="Envía una bienvenida de prueba",
-                     guild=discord.Object(id=GUILD_ID))
-@app_commands.default_permissions(administrator=True)
-async def probar_bienvenida(interaccion: discord.Interaction):
-    await interaccion.response.defer(ephemeral=True)
-    try:
-        await enviar_bienvenida(interaccion.user)
-        await interaccion.followup.send("✅ Bienvenida de prueba enviada.", ephemeral=True)
-    except discord.HTTPException as error:
-        await interaccion.followup.send(f"❌ No se pudo enviar: {error}", ephemeral=True)
-
-
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Falta la variable DISCORD_TOKEN en Railway.")
