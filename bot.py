@@ -91,8 +91,8 @@ class Bot(discord.Client):
             intents=intents,
             activity=discord.Activity(
                 type=discord.ActivityType.watching,
-                name="SAT",
-                state="¡Trabajando para ti!",
+                name="Servicio de Administración Tributaria",
+                state="¡🏛️ Trabajando para ti!",
             ),
         )
         self.tree = app_commands.CommandTree(self)
