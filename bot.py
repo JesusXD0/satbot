@@ -87,7 +87,14 @@ class Bot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
-        super().__init__(intents=intents)
+        super().__init__(
+            intents=intents,
+            activity=discord.Activity(
+                type=discord.ActivityType.watching,
+                name="SAT",
+                state="¡Trabajando para ti!",
+            ),
+        )
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
