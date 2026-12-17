@@ -369,6 +369,428 @@ async def publicar_panel() -> None:
         log.exception("No se pudo publicar el panel de tickets")
 
 
+# ───────────── CONVOCATORIAS ─────────────
+CANAL_CONV = 1440386420832473149
+CANAL_SOLIC = 1440386421834776652
+ROLES_ACEPTADO = [1440386417762242580, 1440386417741004837]
+LOGO = "<:LogoSAT:1582932215636172892>"
+MXRP = "<:mxrp:1582933934377935052>"
+PIE = "-# Servicio de Administración Tributaria (SAT)"
+PREGUNTAS = [
+    ("Escriba su Nombre Completo (IC)", "IC = Tu nombre dentro de rol, el que marque tu INE."),
+    ("Escriba su Edad (IC)", "IC = Tu edad dentro de rol, el que marque tu INE."),
+    ("Escriba su Usuario de Discord", "Por favor, el usuario. No el apodo."),
+    ("¿Cuentas con Experiencia Gubernamental? Si es así, cuéntanos un poco más.", "Si no cuenta con experiencia, ponga N/A"),
+    ("¿Cuántas horas tiene disponibles?", "Adjunte algo realista y cierto."),
+    ("Horario disponible del día", "Adjunte algo realista y cierto."),
+    ("¿Conoces Leyes? Si es así, cuéntanos sobre tu experiencia.", "Si no conoce, coloque N/A"),
+    ("¿Cuentas con experiencia en Atención al Usuario? Cuéntanos.", "Si no conoce, coloque N/A"),
+    ("¿Qué podrías aportarle al Servicio de Administración Tributaria (SAT)?", "¡Esperamos todo de ti!"),
+    ("Adjunte su INE de MXRP", "Totalmente obligatorio."),
+]
+sesiones: dict[int, dict] = {}
+resueltas: set[int] = set()
+conv_fin = 0
+
+
+def vista(*partes, color=None) -> discord.ui.LayoutView:
+    """Arma un recuadro V2: texto, None = línea, o cualquier componente."""
+    v = discord.ui.LayoutView(timeout=None)
+    caja = discord.ui.Container(accent_colour=color or COLOR)
+    for p in (*partes, None, PIE):
+        if p is None:
+            p = discord.ui.Separator()
+        elif isinstance(p, str):
+            p = discord.ui.TextDisplay(p)
+        caja.add_item(p)
+    v.add_item(caja)
+    return v
+
+
+def boton(texto, ident, estilo, accion=None, **kw):
+    b = discord.ui.Button(label=texto, custom_id=ident, style=estilo, **kw)
+    if accion:
+        b.callback = accion
+    return b
+
+
+def foto(nombre):
+    """Devuelve (galería, archivo) de una imagen del repositorio."""
+    ruta = buscar_imagen(nombre)
+    if not ruta:
+        log.warning("Falta la imagen '%s'", nombre)
+        return None, None
+    archivo = nombre + ruta.suffix.lower()
+    return (discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{archivo}")),
+            discord.File(ruta, filename=archivo))
+
+
+# ---------- Panel ----------
+def panel_conv():
+    galeria, archivo = foto("convocatorias")
+    partes = [galeria] if galeria else []
+    partes.append("## Estado de Convocatorias")
+    if conv_fin:
+        partes += [
+            discord.ui.Section("🟢 **¡Activo!** Estamos aceptando nuevo personal.",
+                               accessory=boton("Cerrar", "conv:cerrar", discord.ButtonStyle.danger, cerrar_conv)),
+            None,
+            discord.ui.Section("*¡Haz click para iniciar tu postulación al Servicio de Administración Tributaria!*",
+                               accessory=boton("Iniciar Reclutamiento", "conv:iniciar",
+                                               discord.ButtonStyle.secondary, iniciar_conv)),
+            f"**Las convocatorias cierran** <t:{conv_fin}:R> (<t:{conv_fin}:f>)",
+        ]
+    else:
+        partes += [
+            discord.ui.Section("🔴 **Cerradas.** Espera a que abramos las convocatorias.",
+                               accessory=boton("Abrir", "conv:abrir", discord.ButtonStyle.success, abrir_conv)),
+            None,
+            "*¡Las convocatorias se abrirán pronto y permanecerán abiertas 1 o más días, ten paciencia!*",
+        ]
+    return vista(*partes), archivo
+
+
+def panel_abierto():
+    v = discord.ui.LayoutView(timeout=None)
+    v.add_item(discord.ui.ActionRow(
+        boton("Abrir", "conv:abrir", discord.ButtonStyle.success, abrir_conv),
+        boton("Cerrar", "conv:cerrar", discord.ButtonStyle.danger, cerrar_conv),
+        boton("Iniciar", "conv:iniciar", discord.ButtonStyle.secondary, iniciar_conv)))
+    return v
+
+
+async def editar_panel(mensaje):
+    v, archivo = panel_conv()
+    await mensaje.edit(view=v, attachments=[archivo] if archivo else [])
+
+
+async def buscar_panel():
+    canal = client.get_channel(CANAL_CONV) or await client.fetch_channel(CANAL_CONV)
+    async for m in canal.history(limit=50):
+        if m.author.id == client.user.id and "Estado de Convocatorias" in "".join(textos(m.components)):
+            return canal, m
+    return canal, None
+
+
+class Dias(discord.ui.Modal, title="Abrir convocatorias"):
+    dias = discord.ui.TextInput(label="¿Cuántos días permanecerán abiertas?",
+                                placeholder="Ejemplo: 1", max_length=3)
+
+    async def on_submit(self, i: discord.Interaction):
+        global conv_fin
+        valor = self.dias.value.strip()
+        if not valor.isdecimal() or int(valor) < 1:
+            return await i.response.send_message("Escribe un número de días, por ejemplo 1.", ephemeral=True)
+        await i.response.defer(ephemeral=True)
+        conv_fin = int(discord.utils.utcnow().timestamp()) + int(valor) * 86400
+        await editar_panel(i.message)
+        await i.followup.send(f"✅ Abiertas hasta <t:{conv_fin}:f>.", ephemeral=True)
+
+
+async def abrir_conv(i: discord.Interaction):
+    if not i.user.guild_permissions.administrator:
+        return await i.response.send_message("Solo administradores.", ephemeral=True)
+    await i.response.send_modal(Dias())
+
+
+async def cerrar_conv(i: discord.Interaction):
+    global conv_fin
+    if not i.user.guild_permissions.administrator:
+        return await i.response.send_message("Solo administradores.", ephemeral=True)
+    await i.response.defer()
+    conv_fin = 0
+    await editar_panel(i.message)
+
+
+# ---------- Formulario por DM ----------
+async def iniciar_conv(i: discord.Interaction):
+    if conv_fin <= discord.utils.utcnow().timestamp():
+        return await i.response.send_message("Las convocatorias están cerradas.", ephemeral=True)
+    if i.user.get_role(ROLES_ACEPTADO[0]):
+        return await i.response.send_message("Ya formas parte del SAT.", ephemeral=True)
+    if i.user.id in sesiones:
+        return await i.response.send_message("Ya tienes una postulación en curso, revisa tu DM.", ephemeral=True)
+    await i.response.defer(ephemeral=True)
+    s = sesiones[i.user.id] = {"user": i.user, "r": [], "activa": False}
+    galeria, archivo = foto("ingreso")
+    v = vista(
+        *([galeria] if galeria else []),
+        f"## {LOGO} Convocatorias del SAT\nEstás por iniciar tu postulación, dispón de 10-15 minutos. "
+        f"Son **{len(PREGUNTAS)} preguntas**.\n\n**- Ten una foto de tu INE de {MXRP} MXRP**\n"
+        "Si no la tienes, utiliza /tramitar-ine en "
+        "https://discord.com/channels/1193021133981765632/1247772158722310214\n"
+        "Es únicamente esa INE, no real ni licencia de ERLC.\n\n"
+        "**- Cuentas con 30 minutos para realizar tu postulación.**\n\n"
+        "*Contesta con total verdad y evita el uso de IA.*",
+        discord.ui.ActionRow(boton("Iniciar", "dm:si", discord.ButtonStyle.success, comenzar),
+                             boton("Cancelar", "dm:no", discord.ButtonStyle.danger, cancelar)))
+    try:
+        await i.user.send(view=v, **({"file": archivo} if archivo else {}))
+    except discord.HTTPException:
+        sesiones.pop(i.user.id, None)
+        return await i.followup.send("No pude escribirte. Activa tus mensajes directos.", ephemeral=True)
+    s["tarea"] = client.loop.create_task(expirar(s, 1800))
+    await i.followup.send("¡Tu postulación inició!, te atiendo por tu DM.", ephemeral=True)
+
+
+async def expirar(s, segundos):
+    await asyncio.sleep(segundos)
+    if sesiones.get(s["user"].id) is s:
+        sesiones.pop(s["user"].id)
+        await s["user"].send(view=vista("## ⌛ Tiempo agotado\nVuelve a iniciar desde el panel."))
+
+
+async def cancelar(i: discord.Interaction):
+    s = sesiones.pop(i.user.id, None)
+    if s:
+        s["tarea"].cancel()
+    await i.response.send_message(view=vista("## Postulación cancelada"))
+
+
+async def comenzar(i: discord.Interaction):
+    s = sesiones.get(i.user.id)
+    if not s or s["activa"]:
+        return await i.response.send_message("Este formulario ya no está disponible.")
+    await i.response.defer()
+    s["tarea"].cancel()
+    ahora = discord.utils.utcnow()
+    s.update(activa=True, inicio=ahora, limite=int(ahora.timestamp()) + 1800)
+    s["tarea"] = client.loop.create_task(expirar(s, 1800))
+    await preguntar(s)
+
+
+async def preguntar(s):
+    n = len(s["r"])
+    titulo, ayuda = PREGUNTAS[n]
+    contador = discord.ui.Button(label=f"{n + 1}/{len(PREGUNTAS)}", disabled=True)
+    partes = [discord.ui.Section(f"**{n + 1} - {titulo}**", accessory=contador), None,
+              f"*{ayuda}*\n⏱️ El tiempo termina <t:{s['limite']}:R>"]
+    if n == 5:
+        menu = discord.ui.Select(placeholder="Elige tu horario", custom_id="dm:horario",
+                                 options=[discord.SelectOption(label=x) for x in ("Día", "Tarde", "Noche")])
+
+        async def elegir(i: discord.Interaction):
+            await i.response.defer()
+            if sesiones.get(i.user.id) is s and len(s["r"]) == 5:
+                s["r"].append(menu.values[0])
+                await preguntar(s)
+
+        menu.callback = elegir
+        partes.append(discord.ui.ActionRow(menu))
+    await s["user"].send(view=vista(*partes))
+
+
+async def responder(m: discord.Message):
+    s = sesiones.get(m.author.id)
+    if m.guild or m.author.bot or not s or not s["activa"]:
+        return
+    n = len(s["r"])
+    if n >= len(PREGUNTAS) or n == 5:
+        return
+    if n == len(PREGUNTAS) - 1:
+        img = next((a for a in m.attachments if (a.content_type or "").startswith("image/")), None)
+        if not img:
+            return await m.channel.send("Adjunta la imagen de tu INE.")
+        s["r"].append(img)
+        return await finalizar(s)
+    texto = m.content.strip()
+    if not texto or len(texto) > 300:
+        return await m.channel.send("Responde con texto de máximo 300 caracteres.")
+    s["r"].append(texto)
+    await preguntar(s)
+
+
+async def finalizar(s):
+    user = s["user"]
+    sesiones.pop(user.id, None)
+    s["tarea"].cancel()
+    tiempo = duracion(discord.utils.utcnow() - s["inicio"])
+    try:
+        img = s["r"][-1]
+        nombre_img = "ine" + (os.path.splitext(img.filename)[1].lower() or ".png")
+        archivo = await img.to_file(filename=nombre_img)
+        canal = client.get_channel(CANAL_SOLIC) or await client.fetch_channel(CANAL_SOLIC)
+        respuestas = "\n".join(f"**{n}. {p[0]}**\n> {limpiar(r)}"
+                               for n, (p, r) in enumerate(zip(PREGUNTAS, s["r"][:-1]), 1))
+        nada = discord.AllowedMentions.none()
+        await canal.send(file=archivo, allowed_mentions=nada, view=vista(
+            discord.ui.Section(f"# {LOGO} SOLICITUD DE INGRESO\n**Solicitante:** {user.mention}",
+                               accessory=discord.ui.Thumbnail(user.display_avatar.url)),
+            None, respuestas, f"**10. INE de MXRP**",
+            discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{nombre_img}")),
+            None, f"**ID:** `{user.id}`\n**Usuario:** `{user.name}`\n**Duración:** {tiempo}\n"
+                  f"**Cuenta creada:** <t:{int(user.created_at.timestamp())}:R>\n"
+                  f"**Enviada:** <t:{int(discord.utils.utcnow().timestamp())}:f>"))
+        palabra = (s["r"][0].split() or [user.name])[0][:28]
+        await canal.send(allowed_mentions=nada, view=vista(
+            f"**Solicitud de** {user.mention}\n**Estado:** 🟠 En espera",
+            discord.ui.ActionRow(Resolver("ok", user.id, palabra), Resolver("no", user.id, palabra))))
+    except discord.HTTPException:
+        log.exception("No se pudo enviar la solicitud")
+        return await user.send("No pude enviar tu solicitud, avisa al staff.")
+    await user.send(view=final(
+        "## Postulación finalizada\n**Estado:** 🟠 En espera\n"
+        f"**Tiempo:** {tiempo}\n¡Muchas gracias por tu tiempo! Tu solicitud será revisada y "
+        "te avisaré por aquí el resultado.\n\n*Puedes calificar el bot de 1 a 5 estrellas (opcional).*"))
+
+
+# ---------- Calificación ----------
+def final(texto, con_boton=True):
+    partes = [texto]
+    if con_boton:
+        partes.append(discord.ui.ActionRow(
+            boton("Calificar bot", "appy:calificar", discord.ButtonStyle.primary, calificar)))
+    return vista(*partes)
+
+
+class Calificacion(discord.ui.Modal, title="Calificar bot"):
+    estrellas = discord.ui.Label(text="¿Cuántas estrellas?", component=discord.ui.Select(
+        options=[discord.SelectOption(label="⭐" * n, value=str(n)) for n in range(1, 6)]))
+
+    async def on_submit(self, i: discord.Interaction):
+        await i.response.defer()
+        texto = next(t for t in textos(i.message.components) if t.startswith("## "))
+        await i.message.edit(view=final(texto, False))
+        canal = client.get_channel(CANAL_SOLIC) or await client.fetch_channel(CANAL_SOLIC)
+        await canal.send(f"El usuario {i.user.mention} ha dejado {self.estrellas.component.values[0]} "
+                         "estrellas de calificación al sistema de appy",
+                         allowed_mentions=discord.AllowedMentions(users=[i.user]))
+        await i.followup.send("¡Gracias por tu calificación!")
+
+
+async def calificar(i: discord.Interaction):
+    await i.response.send_modal(Calificacion())
+
+
+# ---------- Aceptar / Rechazar ----------
+class Resolver(discord.ui.DynamicItem[discord.ui.Button],
+               template=r"appy:(?P<acc>ok|no):(?P<uid>[0-9]+):(?P<nom>.*)"):
+    def __init__(self, acc: str, uid: int, nom: str):
+        ok = acc == "ok"
+        super().__init__(discord.ui.Button(
+            label="Aceptar" if ok else "Rechazar", custom_id=f"appy:{acc}:{uid}:{nom}",
+            style=discord.ButtonStyle.success if ok else discord.ButtonStyle.danger))
+        self.acc, self.uid, self.nom = acc, uid, nom
+
+    @classmethod
+    async def from_custom_id(cls, i, item, match):
+        return cls(match["acc"], int(match["uid"]), match["nom"])
+
+    async def callback(self, i: discord.Interaction):
+        if not i.user.guild_permissions.manage_roles:
+            return await i.response.send_message("No tienes permiso.", ephemeral=True)
+        if self.acc == "no":
+            return await i.response.send_modal(Rechazo(self.uid))
+        await i.response.defer(ephemeral=True)
+        if i.message.id in resueltas:
+            return await i.followup.send("Ya fue resuelta.", ephemeral=True)
+        resueltas.add(i.message.id)
+        try:
+            miembro = await i.guild.fetch_member(self.uid)
+            await miembro.add_roles(*[discord.Object(id=r) for r in ROLES_ACEPTADO])
+        except discord.HTTPException:
+            resueltas.discard(i.message.id)
+            return await i.followup.send("No pude dar los roles (¿salió del servidor o faltan permisos?).",
+                                         ephemeral=True)
+        aviso = ""
+        try:
+            await miembro.edit(nick=f"C | {self.nom}"[:32])
+        except discord.HTTPException:
+            aviso += " No pude cambiar su apodo."
+        await i.message.edit(view=vista(
+            f"**Solicitud de** {miembro.mention}\n**Estado:** 🟢 Aceptada por {i.user.mention}",
+            color=discord.Colour.green()), allowed_mentions=discord.AllowedMentions.none())
+        if not await avisar(miembro, "## ¡Bienvenido!\nTu postulación fue aceptada por uno de nuestros "
+                "encargados, esperamos que te adaptes a la empresa y tengas una estancia satisfactoria.\n\n"
+                "**Tu nombre en la empresa cambia al primer nombre que nos adjuntaste, si tienes problemas "
+                "o quieres modificarlo abre ticket.**\n\n**Solicita el rol de Empleado Empresa en MXRP "
+                "tomando captura de tus roles en nuestro servidor.**\n\n"
+                "*Si tienes alguna duda, pregunta a un compañero o alto mando, con confianza.*"):
+            aviso += " Tiene los DM cerrados."
+        await i.followup.send("✅ Aceptado." + aviso, ephemeral=True)
+
+
+async def avisar(usuario, texto, color=None) -> bool:
+    try:
+        await usuario.send(view=vista(discord.ui.Section(
+            texto, accessory=discord.ui.Thumbnail(client.user.display_avatar.url)), color=color))
+        return True
+    except discord.HTTPException:
+        return False
+
+
+class Rechazo(discord.ui.Modal, title="Rechazar solicitud"):
+    motivo = discord.ui.TextInput(label="Motivo del rechazo", max_length=500,
+                                  style=discord.TextStyle.paragraph)
+
+    def __init__(self, uid: int):
+        super().__init__()
+        self.uid = uid
+
+    async def on_submit(self, i: discord.Interaction):
+        await i.response.defer(ephemeral=True)
+        if i.message.id in resueltas:
+            return await i.followup.send("Ya fue resuelta.", ephemeral=True)
+        resueltas.add(i.message.id)
+        motivo = limpiar(self.motivo.value)
+        await i.message.edit(view=vista(
+            f"**Solicitud de** <@{self.uid}>\n**Estado:** 🔴 Rechazada por {i.user.mention}\n"
+            f"**Motivo:** {motivo}", color=discord.Colour.red()),
+            allowed_mentions=discord.AllowedMentions.none())
+        try:
+            usuario = await client.fetch_user(self.uid)
+            enviado = await avisar(usuario, f"## Postulación rechazada\n**Motivo:**\n> {motivo}\n\n"
+                                   "*Puedes volver a intentarlo en una próxima convocatoria.*",
+                                   discord.Colour.red())
+        except discord.HTTPException:
+            enviado = False
+        await i.followup.send("Rechazado." + ("" if enviado else " No pude enviarle DM."), ephemeral=True)
+
+
+# ---------- Arranque ----------
+async def apodos_consultores():
+    guild = client.get_guild(GUILD_ID)
+    rol = guild and guild.get_role(ROL_CONSULTOR)
+    for m in rol.members if rol else []:
+        if m.bot or m.display_name.startswith("C | "):
+            continue
+        partes = [p.strip() for p in m.display_name.split("|")]
+        base = (partes[1 if len(partes) > 1 else 0].split() or [m.name])[0]
+        try:
+            await m.edit(nick=f"C | {base}"[:32])
+        except discord.HTTPException:
+            log.warning("No pude cambiar el apodo de %s", m)
+
+
+async def iniciar_appy():
+    global conv_fin
+    await client.wait_until_ready()
+    try:
+        log.info("Convocatorias: revisando el canal %s", CANAL_CONV)
+        canal, panel = await buscar_panel()
+        if panel:
+            log.info("Convocatorias: el panel ya existe: %s", panel.jump_url)
+            fin = re.search(r"cierran\*\* <t:(\d+)", "".join(textos(panel.components)))
+            conv_fin = int(fin[1]) if fin else 0
+        else:
+            v, archivo = panel_conv()
+            nuevo = await canal.send(view=v, **({"file": archivo} if archivo else {}))
+            log.info("Convocatorias: panel enviado: %s", nuevo.jump_url)
+    except Exception:
+        log.exception("No se pudo preparar el panel de convocatorias")
+    await apodos_consultores()
+    while not client.is_closed():
+        if conv_fin and conv_fin <= discord.utils.utcnow().timestamp():
+            conv_fin = 0
+            try:
+                _, panel = await buscar_panel()
+                if panel:
+                    await editar_panel(panel)
+            except discord.HTTPException:
+                log.exception("No se pudo cerrar la convocatoria")
+        await asyncio.sleep(30)
+
+
 class Bot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
@@ -389,6 +811,10 @@ class Bot(discord.Client):
         self.add_view(Panel())
         self.add_dynamic_items(BotonCerrar)
         self.tarea_panel = self.loop.create_task(publicar_panel())
+        self.add_view(panel_abierto())
+        self.add_view(final("## x"))
+        self.add_dynamic_items(Resolver)
+        self.tarea_appy = self.loop.create_task(iniciar_appy())
         log.info("Paso 2: conectando a Discord")
 
     async def on_ready(self):
@@ -404,6 +830,11 @@ class Bot(discord.Client):
 
 
 client = Bot()
+
+
+@client.event
+async def on_message(mensaje: discord.Message):
+    await responder(mensaje)
 
 
 if __name__ == "__main__":
