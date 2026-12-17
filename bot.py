@@ -873,36 +873,55 @@ def vista_jerarquia_sat(guild: discord.Guild) -> discord.ui.LayoutView:
 
 
 async def publicar_jerarquia_sat() -> None:
-    """Publica el panel si aún no existe; si fue borrado, lo vuelve a enviar."""
+    """Comprueba y publica automáticamente el panel de jerarquía SAT."""
     await client.wait_until_ready()
+    log.info("Jerarquía SAT: iniciando comprobación del canal %s", CANAL_JERARQUIA_SAT)
+
     try:
         guild = client.get_guild(GUILD_ID)
         if guild is None:
+            log.warning("Jerarquía SAT: servidor no estaba en caché; consultando Discord.")
             guild = await client.fetch_guild(GUILD_ID)
 
-        # Completa la caché de miembros para que la lista de trabajadores sea correcta.
+        # Intenta cargar a todos los miembros, pero no deja bloqueada la publicación.
         try:
-            await guild.chunk(cache=True)
-        except (discord.HTTPException, AttributeError):
-            log.warning("No se pudo completar la caché de miembros antes de publicar la jerarquía.")
+            await asyncio.wait_for(guild.chunk(cache=True), timeout=20)
+            log.info("Jerarquía SAT: caché de miembros cargada (%s miembros).", len(guild.members))
+        except asyncio.TimeoutError:
+            log.warning(
+                "Jerarquía SAT: agotó el tiempo al cargar miembros. "
+                "Se publicará con los miembros disponibles en caché. "
+                "Activa Server Members Intent en Discord Developer Portal si faltan trabajadores."
+            )
+        except (discord.HTTPException, AttributeError, discord.ClientException):
+            log.exception(
+                "Jerarquía SAT: no se pudo cargar la lista completa de miembros. "
+                "Se continuará con los miembros disponibles en caché."
+            )
 
-        canal = client.get_channel(CANAL_JERARQUIA_SAT) or await client.fetch_channel(CANAL_JERARQUIA_SAT)
-        async for mensaje in canal.history(limit=None):
-            if mensaje.author.id == client.user.id and "JERARQUÍA Y PUESTOS" in "".join(textos(mensaje.components)):
+        canal = client.get_channel(CANAL_JERARQUIA_SAT)
+        if canal is None:
+            canal = await client.fetch_channel(CANAL_JERARQUIA_SAT)
+        log.info("Jerarquía SAT: canal localizado: %s (%s).", getattr(canal, "name", "sin nombre"), canal.id)
+
+        # Revisa los mensajes recientes del bot para evitar duplicados.
+        async for mensaje in canal.history(limit=100):
+            contenido = "".join(textos(mensaje.components))
+            if mensaje.author.id == client.user.id and "JERARQUÍA Y PUESTOS" in contenido:
                 log.info("El panel de jerarquía SAT ya existe: %s", mensaje.jump_url)
                 return
 
         opciones = {}
-        if PDF_JERARQUIA_SAT.exists():
+        if PDF_JERARQUIA_SAT.is_file():
             opciones["file"] = discord.File(PDF_JERARQUIA_SAT, filename=PDF_JERARQUIA_SAT.name)
+            log.info("Jerarquía SAT: PDF localizado: %s", PDF_JERARQUIA_SAT.name)
         else:
-            log.error("Se publicará la jerarquía sin PDF porque falta %s", PDF_JERARQUIA_SAT)
+            log.error("Jerarquía SAT: no se encontró el PDF en %s", PDF_JERARQUIA_SAT)
 
         roles_a_notificar = [
-            guild.get_role(rol_id)
-            for _, rangos in GRUPOS_JERARQUIA_SAT
+            rol for _, rangos in GRUPOS_JERARQUIA_SAT
             for rol_id in rangos
-            if guild.get_role(rol_id) is not None
+            if (rol := guild.get_role(rol_id)) is not None
         ]
         mensaje = await canal.send(
             view=vista_jerarquia_sat(guild),
@@ -911,9 +930,15 @@ async def publicar_jerarquia_sat() -> None:
             ),
             **opciones
         )
-        log.info("Panel de jerarquía SAT publicado: %s", mensaje.jump_url)
+        log.info("Panel de jerarquía SAT publicado correctamente: %s", mensaje.jump_url)
+
+    except discord.Forbidden:
+        log.exception(
+            "Jerarquía SAT: Discord denegó el acceso. Revisa Ver canal, "
+            "Leer historial, Enviar mensajes y Adjuntar archivos."
+        )
     except Exception:
-        log.exception("No se pudo comprobar/publicar el panel de jerarquía SAT")
+        log.exception("Jerarquía SAT: error al comprobar/publicar el panel.")
 
 
 VOLUMEN = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
@@ -1027,6 +1052,7 @@ class Bot(discord.Client):
         self.add_view(final("## x"))
         self.add_dynamic_items(Resolver)
         self.tarea_appy = self.loop.create_task(iniciar_appy())
+        log.info("Jerarquía SAT: programando publicación automática.")
         self.tarea_jerarquia = self.loop.create_task(publicar_jerarquia_sat())
         try:
             await self.tree.sync(guild=discord.Object(id=GUILD_ID))
