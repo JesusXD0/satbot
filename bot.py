@@ -819,7 +819,6 @@ GRUPOS_JERARQUIA_SAT = [
     (1440386417762242580, [
         1537257900433604669,  # G — Gerencia
         1440386417741004837,  # C — Consultor
-        1440386417749655685,  # PP — Periodo de Prueba
     ]),
 ]
 
@@ -838,9 +837,9 @@ def vista_jerarquia_sat(guild: discord.Guild) -> discord.ui.LayoutView:
     ))
     caja.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
 
-    # Cada trabajador se asigna solamente a su rango más alto.
-    # JERARQUIA está ordenada de mayor a menor prioridad (SS primero, PP al final).
-    prioridad = [rol_id for rol_id, _ in JERARQUIA]
+    # Cada trabajador se asigna solamente a su rango más alto visible en este panel.
+    # PP se conserva en JERARQUIA para los demás sistemas del bot, pero no aparece aquí.
+    prioridad = [rol_id for _, rangos in GRUPOS_JERARQUIA_SAT for rol_id in rangos]
     miembros_por_rango = {rol_id: [] for rol_id in prioridad}
     for miembro in guild.members:
         if miembro.bot:
