@@ -376,7 +376,7 @@ async def publicar_panel() -> None:
 CANAL_CONV = 1440386420832473149
 CANAL_SOLIC = 1440386421834776652
 ROLES_ACEPTADO = [1440386417762242580, 1440386417741004837]
-LOGO = "<:logoSAT:1582961174805352579>"
+LOGO = "<:logoSAT:1582970347643478146>"
 MXRP = "<:mxrp:1582933934377935052>"
 PIE = "-# Servicio de Administración Tributaria (SAT)"
 PREGUNTAS = [
@@ -963,7 +963,7 @@ async def calificaciones_bot(i: discord.Interaction):
     await i.response.send_message(view=vista(
         *([galeria] if galeria else []),
         "## Calificaciones Generales y Individuales - SAT", None,
-        f"### 🤖 BOT\nCalificaciones recibidas del funcionamiento del Bot ({veces})\n{barra(total)}", None,
+        f"### {LOGO} BOT\nCalificaciones recibidas del funcionamiento del Bot ({veces})\n{barra(total)}", None,
         f"### 🏆 TOP - Trabajadores Generales\n{top or 'Aún no hay calificaciones.'}"),
         allowed_mentions=discord.AllowedMentions.none(), **({"file": archivo} if archivo else {}))
 
