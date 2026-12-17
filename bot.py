@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import logging
 import os
 import re
@@ -142,6 +143,8 @@ async def crear_ticket(interaccion: discord.Interaction, tipo: str, respuestas: 
     caja.add_item(discord.ui.TextDisplay(f"### Información del usuario\n{datos}"))
     caja.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
     caja.add_item(discord.ui.TextDisplay(f"**Ticket creado**\n<t:{creado}:F> · <t:{creado}:R>"))
+    caja.add_item(discord.ui.TextDisplay(
+        "-# ⭐ Después de ser atendido puedes calificar a quien te ayudó con /calificar"))
     caja.add_item(discord.ui.ActionRow(BotonCerrar(tipo, usuario.id)))
     vista.add_item(caja)
     await ticket.send(view=vista, allowed_mentions=discord.AllowedMentions(
@@ -373,7 +376,7 @@ async def publicar_panel() -> None:
 CANAL_CONV = 1440386420832473149
 CANAL_SOLIC = 1440386421834776652
 ROLES_ACEPTADO = [1440386417762242580, 1440386417741004837]
-LOGO = "<:LogoSAT:1582932215636172892>"
+LOGO = "<:logoSAT:1582961174805352579>"
 MXRP = "<:mxrp:1582933934377935052>"
 PIE = "-# Servicio de Administración Tributaria (SAT)"
 PREGUNTAS = [
@@ -610,7 +613,7 @@ async def finalizar(s):
         nombre_img = "ine" + (os.path.splitext(img.filename)[1].lower() or ".png")
         archivo = await img.to_file(filename=nombre_img)
         canal = client.get_channel(CANAL_SOLIC) or await client.fetch_channel(CANAL_SOLIC)
-        respuestas = "\n".join(f"**{n}. {p[0]}**\n> {limpiar(r)}"
+        respuestas = "\n\n".join(f"{n} - {p[0]}\n**{limpiar(r)}**"
                                for n, (p, r) in enumerate(zip(PREGUNTAS, s["r"][:-1]), 1))
         nada = discord.AllowedMentions.none()
         await canal.send(file=archivo, allowed_mentions=nada, view=vista(
@@ -649,6 +652,7 @@ class Calificacion(discord.ui.Modal, title="Calificar bot"):
 
     async def on_submit(self, i: discord.Interaction):
         await i.response.defer()
+        sumar(int(self.estrellas.component.values[0]))
         texto = next(t for t in textos(i.message.components) if t.startswith("## "))
         await i.message.edit(view=final(texto, False))
         canal = client.get_channel(CANAL_SOLIC) or await client.fetch_channel(CANAL_SOLIC)
@@ -748,20 +752,6 @@ class Rechazo(discord.ui.Modal, title="Rechazar solicitud"):
 
 
 # ---------- Arranque ----------
-async def apodos_consultores():
-    guild = client.get_guild(GUILD_ID)
-    rol = guild and guild.get_role(ROL_CONSULTOR)
-    for m in rol.members if rol else []:
-        if m.bot or m.display_name.startswith("C | "):
-            continue
-        partes = [p.strip() for p in m.display_name.split("|")]
-        base = (partes[1 if len(partes) > 1 else 0].split() or [m.name])[0]
-        try:
-            await m.edit(nick=f"C | {base}"[:32])
-        except discord.HTTPException:
-            log.warning("No pude cambiar el apodo de %s", m)
-
-
 async def iniciar_appy():
     global conv_fin
     await client.wait_until_ready()
@@ -778,7 +768,11 @@ async def iniciar_appy():
             log.info("Convocatorias: panel enviado: %s", nuevo.jump_url)
     except Exception:
         log.exception("No se pudo preparar el panel de convocatorias")
-    await apodos_consultores()
+    if not VOLUMEN:
+        log.warning("Sin volumen en Railway: las calificaciones se perderán al redesplegar")
+    guild = client.get_guild(GUILD_ID)
+    for miembro in guild.members if guild else []:
+        await poner_apodo(miembro)
     while not client.is_closed():
         if conv_fin and conv_fin <= discord.utils.utcnow().timestamp():
             conv_fin = 0
@@ -789,6 +783,71 @@ async def iniciar_appy():
             except discord.HTTPException:
                 log.exception("No se pudo cerrar la convocatoria")
         await asyncio.sleep(30)
+
+
+# ───────────── CALIFICACIONES Y RANGOS ─────────────
+CANAL_COMANDOS = 1582966469925404773
+CANAL_LOG_CALIF = 1582967331464945756
+# Del rango más alto al más bajo (los separadores no cuentan)
+JERARQUIA = [
+    (1440386417774559342, "SS"), (1440386417762242589, "SSS"), (1576668551354523678, "SE"),
+    (1500982743176184028, "DA"), (1569880357891735632, "AUX"), (1537257900433604669, "G"),
+    (1440386417741004837, "C"), (1440386417749655685, "PP"),
+]
+VOLUMEN = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+ARCHIVO = Path(VOLUMEN or Path(__file__).parent) / "calificaciones.json"
+
+
+def leer() -> dict:
+    if not ARCHIVO.exists():
+        return {"bot": [0, 0], "staff": {}}
+    return json.loads(ARCHIVO.read_text(encoding="utf-8"))
+
+
+def sumar(estrellas: int, usuario_id: int | None = None) -> int:
+    """Acumula estrellas del bot (sin ID) o de un trabajador y devuelve el total."""
+    datos = leer()
+    fila = datos["bot"] if usuario_id is None else datos["staff"].setdefault(str(usuario_id), [0, 0])
+    fila[0] += estrellas
+    fila[1] += 1
+    temporal = ARCHIVO.with_suffix(".tmp")
+    temporal.write_text(json.dumps(datos), encoding="utf-8")
+    temporal.replace(ARCHIVO)
+    return fila[0]
+
+
+def barra(total: int) -> str:
+    llenos = min(total, 100) // 10
+    return f"{'🟦' * llenos}{'⬛' * (10 - llenos)} **{total}**/100 ⭐"
+
+
+def rango(miembro: discord.Member) -> str | None:
+    ids = {r.id for r in miembro.roles}
+    return next((prefijo for rol, prefijo in JERARQUIA if rol in ids), None)
+
+
+async def poner_apodo(miembro: discord.Member):
+    prefijo = rango(miembro)
+    if miembro.bot or not prefijo:
+        return
+    partes = [p.strip() for p in miembro.display_name.split("|")]
+    if len(partes) > 1 and partes[0].upper() in {p for _, p in JERARQUIA}:
+        partes = partes[1:]
+    apodo = f"{prefijo} | {' | '.join(partes)}"[:32]
+    if apodo == miembro.display_name:
+        return
+    try:
+        await miembro.edit(nick=apodo)
+    except discord.HTTPException:
+        log.warning("No pude cambiar el apodo de %s", miembro)
+
+
+async def enviar_canal(canal_id: int, **kw):
+    try:
+        canal = client.get_channel(canal_id) or await client.fetch_channel(canal_id)
+        await canal.send(**kw)
+    except discord.HTTPException:
+        log.exception("No pude enviar al canal %s", canal_id)
 
 
 class Bot(discord.Client):
@@ -815,6 +874,10 @@ class Bot(discord.Client):
         self.add_view(final("## x"))
         self.add_dynamic_items(Resolver)
         self.tarea_appy = self.loop.create_task(iniciar_appy())
+        try:
+            await self.tree.sync(guild=discord.Object(id=GUILD_ID))
+        except discord.HTTPException:
+            log.exception("No se pudieron registrar los comandos")
         log.info("Paso 2: conectando a Discord")
 
     async def on_ready(self):
@@ -835,6 +898,82 @@ client = Bot()
 @client.event
 async def on_message(mensaje: discord.Message):
     await responder(mensaje)
+
+
+SERVIDOR = discord.Object(id=GUILD_ID)
+
+
+@client.event
+async def on_member_update(antes: discord.Member, despues: discord.Member):
+    if despues.guild.id != GUILD_ID or antes.roles == despues.roles:
+        return
+    await asyncio.sleep(3)  # espera a que termine de aplicarse una aceptación
+    await poner_apodo(despues.guild.get_member(despues.id) or despues)
+
+
+@client.tree.command(name="calificar", description="Califica a un trabajador del SAT", guild=SERVIDOR)
+@app_commands.describe(usuario="Trabajador a calificar", estrellas="De 1 a 5", motivo="Opcional")
+@app_commands.choices(estrellas=[app_commands.Choice(name="⭐" * n, value=n) for n in range(1, 6)])
+async def calificar_cmd(i: discord.Interaction, usuario: str, estrellas: app_commands.Choice[int],
+                        motivo: app_commands.Range[str, 1, 500] | None = None):
+    miembro = i.guild.get_member(int(usuario)) if usuario.isdecimal() else None
+    if not miembro or miembro.bot or not rango(miembro):
+        return await i.response.send_message("Elige un trabajador de la lista.", ephemeral=True)
+    if miembro.id == i.user.id:
+        return await i.response.send_message("No puedes calificarte.", ephemeral=True)
+    await i.response.defer(ephemeral=True)
+    n = estrellas.value
+    total = sumar(n, miembro.id)
+    razon = limpiar(motivo) if motivo else "Sin motivo"
+    nada = discord.AllowedMentions.none()
+    await enviar_canal(CANAL_COMANDOS, allowed_mentions=discord.AllowedMentions(users=[i.user]),
+                       view=vista(discord.ui.Section(
+                           f"**{LOGO} Calificación registrada**\n*El usuario {i.user.mention} calificó a un "
+                           "Trabajador*\n\nNuestros Encargados recibimos su calificación.\n¡Gracias!",
+                           accessory=discord.ui.Thumbnail(i.user.display_avatar.url))))
+    await enviar_canal(CANAL_LOG_CALIF, allowed_mentions=nada, view=vista(
+        f"## {LOGO} Registro de calificación", None,
+        f"**Calificó:** {i.user.mention} (`{i.user.id}`)\n**Trabajador:** {miembro.mention} (`{miembro.id}`)\n"
+        f"**Estrellas:** {'⭐' * n}\n**Motivo:** {razon}\n**Total acumulado:** {total} ⭐\n"
+        f"**Fecha:** <t:{int(discord.utils.utcnow().timestamp())}:f>"))
+    try:
+        await miembro.send(view=vista(
+            f"## {LOGO} Recibiste una calificación\n**Estrellas:** {'⭐' * n}\n**Motivo:** {razon}",
+            None, f"**Tu acumulado**\n{barra(total)}"))
+    except discord.HTTPException:
+        pass
+    await i.followup.send("✅ Calificación registrada.", ephemeral=True)
+
+
+@calificar_cmd.autocomplete("usuario")
+async def lista_staff(i: discord.Interaction, texto: str):
+    return [app_commands.Choice(name=m.display_name[:100], value=str(m.id))
+            for m in i.guild.members
+            if not m.bot and rango(m) and texto.lower() in f"{m.display_name} {m.name}".lower()][:25]
+
+
+@client.tree.command(name="calificaciones-bot", description="Calificaciones del bot y trabajadores",
+                     guild=SERVIDOR)
+async def calificaciones_bot(i: discord.Interaction):
+    datos = leer()
+    total, veces = datos["bot"]
+    orden = sorted(datos["staff"].items(), key=lambda x: x[1][0], reverse=True)[:5]
+    top = "\n".join(f"**{n}:** <@{uid}>\n{barra(v[0])}" for n, (uid, v) in enumerate(orden, 1))
+    galeria, archivo = foto("cal1")
+    await i.response.send_message(view=vista(
+        *([galeria] if galeria else []),
+        "## Calificaciones Generales y Individuales - SAT", None,
+        f"### 🤖 BOT\nCalificaciones recibidas del funcionamiento del Bot ({veces})\n{barra(total)}", None,
+        f"### 🏆 TOP - Trabajadores Generales\n{top or 'Aún no hay calificaciones.'}"),
+        allowed_mentions=discord.AllowedMentions.none(), **({"file": archivo} if archivo else {}))
+
+
+@client.tree.command(name="estado-bot", description="Muestra el estado del bot", guild=SERVIDOR)
+async def estado_bot(i: discord.Interaction):
+    await i.response.send_message(view=vista(
+        f"## {LOGO} Estado del bot", None,
+        f"**Estado del bot:** 🟢 Activo\n📶 **Ping:** {round(client.latency * 1000)} ms\n"
+        "👨‍💻 **Creado por:** Yoru / jasp423\n🚆 **Activo por:** Railway"))
 
 
 if __name__ == "__main__":
