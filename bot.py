@@ -384,15 +384,12 @@ class Bot(discord.Client):
         )
         self.tree = app_commands.CommandTree(self)
 
-    async def setup_hook(self):
-        # Mantiene activos los botones después de reiniciar
+       async def setup_hook(self):
+        log.info("Paso 1: preparando botones")
         self.add_view(Panel())
         self.add_dynamic_items(BotonCerrar)
         self.tarea_panel = self.loop.create_task(publicar_panel())
-        try:
-            await self.tree.sync(guild=discord.Object(id=GUILD_ID))
-        except discord.HTTPException as error:
-            log.error("No se pudieron registrar los comandos: %s", error)
+        log.info("Paso 2: conectando a Discord")
 
     async def on_ready(self):
         log.info("Conectado como %s", self.user)
