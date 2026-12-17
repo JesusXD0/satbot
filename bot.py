@@ -852,6 +852,23 @@ async def enviar_canal(canal_id: int, **kw):
         log.exception("No pude enviar al canal %s", canal_id)
 
 
+async def rotar_estado() -> None:
+    """Alterna la burbuja y el "Viendo" cada 30 segundos."""
+    await client.wait_until_ready()
+    estados = [
+        discord.CustomActivity(name="🏛️ ¡Trabajando para ti!"),
+        discord.Activity(type=discord.ActivityType.watching, name="Servicio de Administración Tributaria"),
+    ]
+    turno = 0
+    while not client.is_closed():
+        try:
+            await client.change_presence(activity=estados[turno % len(estados)])
+        except Exception:
+            log.warning("No pude cambiar el estado", exc_info=True)
+        turno += 1
+        await asyncio.sleep(30)
+
+
 class Bot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
@@ -880,6 +897,7 @@ class Bot(discord.Client):
             await self.tree.sync(guild=discord.Object(id=GUILD_ID))
         except discord.HTTPException:
             log.exception("No se pudieron registrar los comandos")
+        self.tarea_estado = self.loop.create_task(rotar_estado())
         log.info("Paso 2: conectando a Discord")
 
     async def on_ready(self):
