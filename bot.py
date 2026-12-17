@@ -852,19 +852,31 @@ async def enviar_canal(canal_id: int, **kw):
         log.exception("No pude enviar al canal %s", canal_id)
 
 
+def texto_convocatorias() -> str:
+    resta = int(conv_fin - discord.utils.utcnow().timestamp())
+    if resta <= 0:
+        return "🔴 Convocatorias cerradas"
+    dias, resto = divmod(max(resta, 60), 86400)
+    horas, resto = divmod(resto, 3600)
+    tiempo = f"{dias} d {horas} h" if dias else f"{horas} h {resto // 60} min"
+    return f"🟢 Convocatorias abiertas · Cierran en {tiempo}"
+
+
 async def rotar_estado() -> None:
     """Alterna la burbuja y el "Viendo" cada 30 segundos."""
     await client.wait_until_ready()
-    burbuja = discord.CustomActivity(name="El SAT esta contigo!")
     turno = 0
     while not client.is_closed():
         try:
             guild = client.get_guild(GUILD_ID)
             miembros = sum(not m.bot for m in guild.members) if guild else 0
-            conv = "abiertas 🟢" if conv_fin else "cerradas 🔴"
-            viendo = discord.Activity(type=discord.ActivityType.watching,
-                                      name=f"{miembros} contribuyentes | Convocatorias {conv} | /calificar")
-            await client.change_presence(activity=viendo if turno % 2 else burbuja)
+            actividades = [
+                discord.CustomActivity(name=texto_convocatorias()),
+                discord.Activity(type=discord.ActivityType.watching,
+                                 name="Servicio de Administración Tributaria",
+                                 state=f"👥 {miembros:,} contribuyentes · ¡El SAT esta contigo!"),
+            ]
+            await client.change_presence(activity=actividades[turno % 2])
         except Exception:
             log.warning("No pude cambiar el estado", exc_info=True)
         turno += 1
