@@ -1107,6 +1107,16 @@ class ModalFuera(discord.ui.Modal, title="Texto fuera de la tarjeta"):
         await self.editor.guardar(i)
 
 
+_AZUL, _GRIS = discord.ButtonStyle.primary, discord.ButtonStyle.secondary
+ESTILOS = {
+    "+ Texto": ("📝", _AZUL), "+ Imagen": ("🖼️", _AZUL), "+ Separador": ("➖", _AZUL), "Ping": ("🔔", _GRIS),
+    "Editar": ("✏️", _GRIS), "Quitar": ("🗑️", _GRIS), "Subir": ("🔼", _GRIS), "Bajar": ("🔽", _GRIS),
+    "Enviar": ("📨", discord.ButtonStyle.success), "Cargar mensaje": ("📥", _AZUL),
+    "Texto fuera": ("↕️", _GRIS), "Guardar y salir": ("💾", _GRIS),
+    "Borrar borrador": ("⚠️", discord.ButtonStyle.danger),
+}
+
+
 class Editor(discord.ui.LayoutView):
     def __init__(self, autor: int, canal, sel: int | None = None, titulo: str | None = None):
         super().__init__(timeout=1800)
@@ -1149,7 +1159,8 @@ class Editor(discord.ui.LayoutView):
         for fila in filas:
             botones = []
             for texto, accion, apagado in fila:
-                x = discord.ui.Button(label=texto, disabled=apagado, style=discord.ButtonStyle.secondary)
+                emoji, estilo = ESTILOS[texto]
+                x = discord.ui.Button(label=texto, emoji=emoji, style=estilo, disabled=apagado)
                 x.callback = accion
                 botones.append(x)
             self.add_item(discord.ui.ActionRow(*botones))
