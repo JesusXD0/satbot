@@ -838,6 +838,21 @@ def vista_jerarquia_sat(guild: discord.Guild) -> discord.ui.LayoutView:
     ))
     caja.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
 
+    # Cada trabajador se asigna solamente a su rango más alto.
+    # JERARQUIA está ordenada de mayor a menor prioridad (SS primero, PP al final).
+    prioridad = [rol_id for rol_id, _ in JERARQUIA]
+    miembros_por_rango = {rol_id: [] for rol_id in prioridad}
+    for miembro in guild.members:
+        if miembro.bot:
+            continue
+        roles_miembro = {rol.id for rol in miembro.roles}
+        rango_mas_alto = next((rol_id for rol_id in prioridad if rol_id in roles_miembro), None)
+        if rango_mas_alto is not None:
+            miembros_por_rango[rango_mas_alto].append(miembro)
+
+    for miembros in miembros_por_rango.values():
+        miembros.sort(key=lambda m: m.display_name.casefold())
+
     for separador_id, rangos in GRUPOS_JERARQUIA_SAT:
         caja.add_item(discord.ui.TextDisplay(f"## <@&{separador_id}>"))
         caja.add_item(discord.ui.Separator())
@@ -846,10 +861,7 @@ def vista_jerarquia_sat(guild: discord.Guild) -> discord.ui.LayoutView:
             rol = guild.get_role(rol_id)
             # El encabezado siempre muestra la mención del rol, aunque Discord no lo encuentre.
             encabezado = rol.mention if rol else f"<@&{rol_id}>"
-            miembros = sorted(
-                (m for m in guild.members if not m.bot and any(r.id == rol_id for r in m.roles)),
-                key=lambda m: m.display_name.casefold()
-            )
+            miembros = miembros_por_rango.get(rol_id, [])
             lista = "\n".join(f"  - {m.mention}" for m in miembros) if miembros else "  - *Vacante*"
             caja.add_item(discord.ui.TextDisplay(f"- {encabezado}\n{lista}"))
 
@@ -908,7 +920,13 @@ async def publicar_jerarquia_sat() -> None:
         async for mensaje in canal.history(limit=100):
             contenido = "".join(textos(mensaje.components))
             if mensaje.author.id == client.user.id and "JERARQUÍA Y PUESTOS" in contenido:
-                log.info("El panel de jerarquía SAT ya existe: %s", mensaje.jump_url)
+                archivos = [discord.File(PDF_JERARQUIA_SAT, filename=PDF_JERARQUIA_SAT.name)] if PDF_JERARQUIA_SAT.is_file() else []
+                await mensaje.edit(
+                    view=vista_jerarquia_sat(guild),
+                    attachments=archivos,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                log.info("El panel de jerarquía SAT ya existía y se actualizó al iniciar: %s", mensaje.jump_url)
                 return
 
         opciones = {}
@@ -939,6 +957,44 @@ async def publicar_jerarquia_sat() -> None:
         )
     except Exception:
         log.exception("Jerarquía SAT: error al comprobar/publicar el panel.")
+
+
+_tarea_actualizacion_jerarquia_sat: asyncio.Task | None = None
+
+
+def programar_actualizacion_jerarquia_sat() -> None:
+    """Agrupa cambios de roles cercanos y actualiza el mensaje existente."""
+    global _tarea_actualizacion_jerarquia_sat
+    if _tarea_actualizacion_jerarquia_sat and not _tarea_actualizacion_jerarquia_sat.done():
+        _tarea_actualizacion_jerarquia_sat.cancel()
+
+    async def _actualizar_con_retraso():
+        await asyncio.sleep(3)
+        try:
+            guild = client.get_guild(GUILD_ID)
+            if guild is None:
+                log.warning("Jerarquía SAT: no se actualizó porque el servidor no está en caché.")
+                return
+            canal = client.get_channel(CANAL_JERARQUIA_SAT) or await client.fetch_channel(CANAL_JERARQUIA_SAT)
+            async for mensaje in canal.history(limit=100):
+                contenido = "".join(textos(mensaje.components))
+                if mensaje.author.id == client.user.id and "JERARQUÍA Y PUESTOS" in contenido:
+                    archivos = [discord.File(PDF_JERARQUIA_SAT, filename=PDF_JERARQUIA_SAT.name)] if PDF_JERARQUIA_SAT.is_file() else []
+                    await mensaje.edit(
+                        view=vista_jerarquia_sat(guild),
+                        attachments=archivos,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                    log.info("Jerarquía SAT: panel actualizado por cambios de personal: %s", mensaje.jump_url)
+                    return
+            log.warning("Jerarquía SAT: no se encontró el mensaje para actualizar; se intentará publicarlo.")
+            await publicar_jerarquia_sat()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Jerarquía SAT: error al actualizar el panel existente.")
+
+    _tarea_actualizacion_jerarquia_sat = asyncio.create_task(_actualizar_con_retraso())
 
 
 VOLUMEN = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
@@ -1071,6 +1127,19 @@ class Bot(discord.Client):
             await enviar_bienvenida(miembro)
         except discord.HTTPException:
             log.exception("No se pudo dar la bienvenida a %s", miembro)
+        programar_actualizacion_jerarquia_sat()
+
+    async def on_member_remove(self, miembro: discord.Member):
+        if miembro.guild.id == GUILD_ID and not miembro.bot:
+            programar_actualizacion_jerarquia_sat()
+
+    async def on_member_update(self, antes: discord.Member, despues: discord.Member):
+        if despues.guild.id != GUILD_ID or despues.bot or antes.roles == despues.roles:
+            return
+        rangos_configurados = {rol_id for rol_id, _ in JERARQUIA}
+        roles_cambiados = {rol.id for rol in antes.roles} ^ {rol.id for rol in despues.roles}
+        if roles_cambiados & rangos_configurados:
+            programar_actualizacion_jerarquia_sat()
 
 
 client = Bot()
