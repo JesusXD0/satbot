@@ -16,13 +16,13 @@ PIE_EMBED = "Servicio de Administración Tributaria (SAT)"
 # (título, nombre que toma un rol al eliminar la empresa, roles en orden)
 # Un rol cuyo nombre empiece por "Libre" no se muestra.
 GRUPOS = [
-    ("Empresas", "Libre", [
+    ("🏢 Empresas", "Libre", [
         1560988922086162494, 1560968119864787016, 1563263414225342514, 1583004999737282560,
         1560968615044587570, 1583005220068261939, 1583005264842461294, 1583005938527506552,
         1583006075207295047, 1583006189518594078, 1583011682114994286, 1583178554181685299,
         1583178642396283130, 1583178874601209866, 1583178978972405813, 1583178742233174278,
     ]),
-    ("Empresas Seguridad", "Libre_Seguridad", [
+    ("🛡️ Empresas Seguridad", "Libre_Seguridad", [
         1560992079406964796, 1561716668697288714, 1583006485498044476,
         1583181341787168800, 1583181261403332680, 1583181040258912457,
     ]),
@@ -92,66 +92,95 @@ async def poner_apodo(miembro: discord.Member):
 
 
 # ---------- Panel público ----------
-ANCHO = 16  # ancho aproximado de cada columna; súbelo o bájalo para alinear
-
 
 def destinatarios(rol) -> list[discord.Member]:
     """Jefes y ejecutivos de una empresa, sin repetir."""
-    return list(dict.fromkeys(personas(rol, ROL_JEFE) + personas(rol, ROL_EJECUTIVO)))
+    return list(dict.fromkeys(
+        personas(rol, ROL_JEFE) + personas(rol, ROL_EJECUTIVO)
+    ))
 
 
-def celda(texto: str, largo: int) -> str:
-    """Rellena con espacios anchos (Discord recorta los normales)."""
-    return texto + "\u2002" * max(2, ANCHO - largo)
+def ficha(rol, suspendida: bool):
+    """
+    Tarjeta V2: el estado queda fijo a la derecha como accesorio.
+    Jefe y Ejecutivo van en vertical para dejar espacio a nombres largos.
+    """
+    jefes = personas(rol, ROL_JEFE)
+    ejecutivos = personas(rol, ROL_EJECUTIVO)
+
+    texto_jefes = "\n".join(m.mention for m in jefes) if jefes else "*Vacante*"
+    texto_ejecutivos = "\n".join(m.mention for m in ejecutivos) if ejecutivos else "*Vacante*"
+
+    texto = (
+        f"{rol.mention}\n"
+        f"**Jefe**\n{texto_jefes}\n\n"
+        f"**Ejecutivo**\n{texto_ejecutivos}"
+    )
+
+    estado = "🔴 Suspendida" if suspendida else "🟢 Activa"
+    indicador = discord.ui.Button(
+        label=estado,
+        style=discord.ButtonStyle.secondary,
+        disabled=True
+    )
+
+    return discord.ui.Section(
+        discord.ui.TextDisplay(texto),
+        accessory=indicador
+    )
 
 
-def ficha(rol, suspendida: bool) -> str:
-    """Una empresa: V2 no tiene columnas, así que se arman fila por fila."""
-    jefes, ejecutivos = personas(rol, ROL_JEFE)[:10], personas(rol, ROL_EJECUTIVO)[:10]
-    lineas = [rol.mention, celda("**Jefe**", 4) + celda("**Ejecutivo**", 9) + "**Estado**"]
-    for n in range(max(len(jefes), len(ejecutivos), 1)):
-        fila = ""
-        for lista in (jefes, ejecutivos):
-            if n < len(lista):
-                fila += celda(lista[n].mention, len(lista[n].display_name) + 1)
-            else:
-                fila += celda("*Vacante*", 7) if n == 0 else celda("", 0)
-        if n == 0:
-            fila += "🔴 Suspendida" if suspendida else "🟢 Activa"
-        lineas.append(fila)
-    return "\n".join(lineas)
+def paginas_panel(guild) -> list[list[object]]:
+    """Agrupa las empresas por categoría y mantiene cada ficha completa."""
+    fuera = suspendidas()
+    paginas: list[list[object]] = [[]]
+    largo = 0
 
-
-def paginas_panel(guild) -> list[list[str]]:
-    """Un solo recuadro; solo se parte si pasa el límite de 4000 caracteres de Discord."""
-    fuera, paginas, largo = suspendidas(), [[]], 0
     for titulo, _, ids in GRUPOS:
-        fichas = [ficha(r, r.id in fuera) for r in map(guild.get_role, ids) if activa(r)]
-        texto = f"## {titulo}"
-        for f in fichas or ["*Sin empresas registradas.*"]:
-            if largo + len(texto) + len(f) > 3800:
-                if texto:
-                    paginas[-1].append(texto)
+        encabezado = (
+            "# <:emp:1583198840046231743> Empresas"
+            if titulo.startswith("🏢")
+            else "# <:emps:1583198456321806356> Empresas Seguridad"
+        )
+
+        elementos = [encabezado]
+        fichas = [
+            ficha(rol, rol.id in fuera)
+            for rol in (guild.get_role(rid) for rid in ids)
+            if activa(rol)
+        ]
+        elementos.extend(fichas or ["*Sin empresas registradas.*"])
+
+        for elemento in elementos:
+            estimado = len(elemento) if isinstance(elemento, str) else 300
+            if largo + estimado > 3500 and paginas[-1]:
                 paginas.append([])
-                texto, largo = "", 0
-            texto = f"{texto}\n\n{f}" if texto else f
-        paginas[-1].append(texto)
-        largo += len(texto)
+                largo = 0
+            paginas[-1].append(elemento)
+            largo += estimado
+
     return paginas
 
 
 def boton_config():
-    return bot.boton("Configurar", "emp:config", discord.ButtonStyle.secondary, abrir_config,
-                     emoji=discord.PartialEmoji.from_str(bot.LOGO))
+    return bot.boton(
+        "Configurar", "emp:config", discord.ButtonStyle.secondary,
+        abrir_config, emoji=discord.PartialEmoji.from_str(bot.LOGO)
+    )
 
 
 def es_panel(m) -> bool:
     if m.author.id != bot.client.user.id:
         return False
-    if any(e.footer.text == PIE_EMBED for e in m.embeds):  # versión anterior
+    if any(e.footer.text == PIE_EMBED for e in m.embeds):
         return True
     texto = "".join(bot.textos(m.components))
-    return "**Estado" in texto or "## Empresas" in texto
+    return (
+        "1583198840046231743" in texto
+        or "1583198456321806356" in texto
+        or "Empresas Seguridad" in texto
+        or "## Empresas" in texto
+    )
 
 
 async def refrescar(guild, forzar: bool = False):
@@ -159,36 +188,48 @@ async def refrescar(guild, forzar: bool = False):
     encontrados = [m async for m in canal.history(limit=50) if es_panel(m)]
     encontrados.reverse()
     primera_vez = not encontrados
+
     previos = []
-    for m in encontrados:
-        if m.flags.components_v2:
-            previos.append(m)
-        else:  # embed clásico anterior: se reemplaza por V2
-            await m.delete()
+    for mensaje in encontrados:
+        if mensaje.flags.components_v2:
+            previos.append(mensaje)
+        else:
+            await mensaje.delete()
 
     paginas = paginas_panel(guild)
-    forzar = forzar or len(previos) != len(paginas)
-    for n, textos in enumerate(paginas):
+
+    for n, elementos in enumerate(paginas):
         anterior = previos[n] if n < len(previos) else None
-        if anterior and not forzar and list(bot.textos(anterior.components)) == [*textos, bot.PIE]:
-            continue
         galeria, archivo = bot.foto("empresas") if n == 0 else (None, None)
         partes = [galeria] if galeria else []
-        for k, texto in enumerate(textos):
-            if k:
+
+        for elemento in elementos:
+            if partes:
                 partes.append(None)
-            partes.append(texto)
+            partes.append(elemento)
+
         if n == len(paginas) - 1:
             partes += [None, discord.ui.ActionRow(boton_config())]
+
         vista = bot.vista(*partes)
+
         if anterior:
-            await anterior.edit(view=vista, attachments=[archivo] if archivo else [],
-                                allowed_mentions=discord.AllowedMentions.none())
+            await anterior.edit(
+                view=vista,
+                attachments=[archivo] if archivo else [],
+                allowed_mentions=discord.AllowedMentions.none()
+            )
         else:
-            # Solo la primera publicación hace ping
-            ping = discord.AllowedMentions(everyone=False, roles=False, users=primera_vez)
-            await canal.send(view=vista, allowed_mentions=ping,
-                             **({"file": archivo} if archivo else {}))
+            # La primera publicación permite los pings de roles y usuarios.
+            ping = discord.AllowedMentions(
+                everyone=False, roles=False, users=primera_vez
+            )
+            await canal.send(
+                view=vista,
+                allowed_mentions=ping,
+                **({"file": archivo} if archivo else {})
+            )
+
     for sobrante in previos[len(paginas):]:
         await sobrante.delete()
 
