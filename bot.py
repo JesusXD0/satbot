@@ -1,5 +1,8 @@
+import asyncio
+import io
 import logging
 import os
+import re
 from pathlib import Path
 
 import discord
@@ -14,6 +17,7 @@ CANAL_EQUIPO = 1440386420832473149
 CANAL_REVISAR = 1440386420526026801
 CANAL_PANEL = 1574838200319479918
 ROL_CONSULTOR = 1440386417741004837
+CANAL_LOGS = 1440386421834776653
 COLOR = discord.Colour(0x206694)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -124,18 +128,32 @@ async def crear_ticket(interaccion: discord.Interaction, tipo: str, respuestas: 
                                              type=discord.ChannelType.private_thread)
         await ticket.add_user(usuario)
 
+    creado = int(ticket.created_at.timestamp())
+    datos = "\n\n".join(f"**{pregunta}**\n> {limpiar(valor)}" for pregunta, valor in respuestas)
+
     vista = discord.ui.LayoutView(timeout=None)
     caja = discord.ui.Container(accent_colour=COLOR)
-    caja.add_item(discord.ui.TextDisplay(
-        f"<@&{ROL_CONSULTOR}> {usuario.mention}\n## 🎫 {titulo}"))
-    caja.add_item(discord.ui.Separator())
-    caja.add_item(discord.ui.TextDisplay("\n\n".join(
-        f"**{pregunta}**\n{discord.utils.escape_markdown(valor)}" for pregunta, valor in respuestas)))
-    caja.add_item(discord.ui.Separator())
-    caja.add_item(discord.ui.ActionRow(BotonCerrar()))
+    caja.add_item(discord.ui.Section(
+        f"## 🎫 Nuevo ticket de {titulo} abierto",
+        f"¡{usuario.mention} bienvenido, espera que un <@&{ROL_CONSULTOR}> te atienda!",
+        accessory=discord.ui.Thumbnail(usuario.display_avatar.url),
+    ))
+    caja.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
+    caja.add_item(discord.ui.TextDisplay(f"### Información del usuario\n{datos}"))
+    caja.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
+    caja.add_item(discord.ui.TextDisplay(f"**Ticket creado**\n<t:{creado}:F> · <t:{creado}:R>"))
+    caja.add_item(discord.ui.ActionRow(BotonCerrar(tipo, usuario.id)))
     vista.add_item(caja)
     await ticket.send(view=vista, allowed_mentions=discord.AllowedMentions(
         everyone=False, users=[usuario], roles=[discord.Object(id=ROL_CONSULTOR)]))
+
+    await registrar("🟢 Ticket abierto", discord.Colour.green(), [
+        ("Ticket", f"{ticket.mention} (`{ticket.name}`)\nID: `{ticket.id}`"),
+        ("Tipo", titulo),
+        ("Autor", f"{usuario.mention} (`{usuario}`)\nID: `{usuario.id}`"),
+        ("Fecha de apertura", f"<t:{creado}:F> · <t:{creado}:R>"),
+        ("Respuestas", datos),
+    ])
     return ticket
 
 
@@ -162,7 +180,7 @@ class Formulario(discord.ui.Modal):
 
 class BotonAbrir(discord.ui.Button):
     def __init__(self, tipo: str):
-        super().__init__(label="Abrir Ticket", emoji="🎫", style=discord.ButtonStyle.secondary,
+        super().__init__(label="Abrir Ticket", style=discord.ButtonStyle.secondary,
                          custom_id=f"ticket:{tipo}")
         self.tipo = tipo
 
@@ -170,25 +188,135 @@ class BotonAbrir(discord.ui.Button):
         await interaccion.response.send_modal(Formulario(self.tipo))
 
 
-class BotonCerrar(discord.ui.Button):
-    def __init__(self):
-        super().__init__(label="Cerrar Ticket", emoji="🔒", style=discord.ButtonStyle.danger,
-                         custom_id="ticket:cerrar")
+class BotonCerrar(discord.ui.DynamicItem[discord.ui.Button],
+                  template=r"ticket:cerrar(?::(?P<tipo>[a-z]+):(?P<autor>[0-9]+))?"):
+    def __init__(self, tipo: str | None = None, autor: int | None = None):
+        ident = f"ticket:cerrar:{tipo}:{autor}" if tipo else "ticket:cerrar"
+        super().__init__(discord.ui.Button(label="Cerrar Ticket", emoji="🔒",
+                                           style=discord.ButtonStyle.danger, custom_id=ident))
+        self.tipo, self.autor = tipo, autor
+
+    @classmethod
+    async def from_custom_id(cls, interaccion, item, match: re.Match[str]):
+        autor = match["autor"]
+        return cls(match["tipo"], int(autor) if autor else None)
 
     async def callback(self, interaccion: discord.Interaction):
-        usuario = interaccion.user
-        if not (usuario.guild_permissions.administrator or usuario.get_role(ROL_CONSULTOR)):
+        if not puede_cerrar(interaccion.user):
             await interaccion.response.send_message("Solo un consultor puede cerrar el ticket.", ephemeral=True)
             return
-        await interaccion.response.send_message(f"🔒 Ticket cerrado por {usuario.mention}.")
-        canal = interaccion.channel
-        if isinstance(canal, discord.Thread):
-            await canal.edit(archived=True, locked=True)
-        else:
-            for objetivo in list(canal.overwrites):
-                if isinstance(objetivo, (discord.Member, discord.Object)) and objetivo.id != interaccion.guild.me.id:
-                    await canal.set_permissions(objetivo, overwrite=None)
-            await canal.edit(name=f"cerrado-{canal.name}"[:100])
+        await interaccion.response.send_modal(MotivoCierre(self.tipo, self.autor))
+
+
+def puede_cerrar(usuario: discord.Member) -> bool:
+    return usuario.guild_permissions.administrator or usuario.get_role(ROL_CONSULTOR) is not None
+
+
+class MotivoCierre(discord.ui.Modal, title="Cerrar ticket"):
+    motivo = discord.ui.TextInput(label="Motivo del cierre", max_length=500,
+                                  style=discord.TextStyle.paragraph)
+
+    def __init__(self, tipo: str | None, autor: int | None):
+        super().__init__()
+        self.tipo, self.autor = tipo, autor
+
+    async def on_submit(self, interaccion: discord.Interaction):
+        canal, staff = interaccion.channel, interaccion.user
+        if canal.id in cerrando:
+            await interaccion.response.send_message("Este ticket ya se está cerrando.", ephemeral=True)
+            return
+        cerrando.add(canal.id)
+        try:
+            await interaccion.response.defer()
+            texto, total, participantes = await crear_transcripcion(canal)
+            abierto = int(canal.created_at.timestamp())
+            cerrado = discord.utils.utcnow()
+            titulo = TICKETS[self.tipo][0] if self.tipo in TICKETS else "No disponible"
+            await registrar("🔴 Ticket cerrado", discord.Colour.red(), [
+                ("Ticket", f"`{canal.name}`\nID: `{canal.id}`"),
+                ("Tipo", titulo),
+                ("Autor", f"<@{self.autor}>\nID: `{self.autor}`" if self.autor else "No disponible"),
+                ("Cerrado por", f"{staff.mention} (`{staff}`)\nID: `{staff.id}`"),
+                ("Motivo del cierre", limpiar(self.motivo.value)),
+                ("Apertura", f"<t:{abierto}:F>"),
+                ("Cierre", f"<t:{int(cerrado.timestamp())}:F>"),
+                ("Duración", duracion(cerrado - canal.created_at)),
+                ("Actividad", f"{total} mensajes\nParticipantes: {participantes}"),
+            ], transcripcion=(f"transcripcion-{canal.id}.txt", texto))
+            await interaccion.followup.send(
+                f"🔒 Ticket cerrado por {staff.mention}. Se borrará en 5 segundos.")
+            await asyncio.sleep(5)
+            await canal.delete()
+        except discord.HTTPException:
+            log.exception("No se pudo cerrar el ticket %s", canal.id)
+            await interaccion.followup.send(
+                "❌ No se pudo completar el cierre. Revisa los permisos y los logs.", ephemeral=True)
+        finally:
+            cerrando.discard(canal.id)
+
+
+cerrando: set[int] = set()
+
+
+def limpiar(texto: str) -> str:
+    return discord.utils.escape_markdown(texto).replace("\n", " ")
+
+
+def duracion(tiempo) -> str:
+    minutos, segundos = divmod(int(tiempo.total_seconds()), 60)
+    horas, minutos = divmod(minutos, 60)
+    dias, horas = divmod(horas, 24)
+    return f"{dias} d, {horas} h, {minutos} min, {segundos} s"
+
+
+def textos(componentes):
+    """Extrae el texto de los mensajes V2."""
+    for c in componentes:
+        if getattr(c, "content", None):
+            yield c.content
+        yield from textos(getattr(c, "children", []))
+
+
+async def crear_transcripcion(canal) -> tuple[str, int, str]:
+    lineas, personas, total = [f"Transcripción de {canal.name} ({canal.id})", ""], {}, 0
+    async for m in canal.history(limit=None, oldest_first=True):
+        total += 1
+        if not m.author.bot:
+            personas[m.author.id] = m.author.mention
+        lineas.append(f"[{m.created_at:%d/%m/%Y %H:%M:%S} UTC] {m.author} ({m.author.id}):")
+        if m.content:
+            lineas.append(m.clean_content)
+        lineas.extend(textos(m.components))
+        lineas.extend(f"Adjunto: {a.filename} {a.url}" for a in m.attachments)
+        lineas.extend(f"Embed: {e.title or ''} {e.description or ''}" for e in m.embeds)
+        lineas.append("")
+    nombres = ", ".join(list(personas.values())[:20]) or "ninguno"
+    return "\n".join(lineas), total, nombres
+
+
+async def registrar(titulo: str, color: discord.Colour, campos, transcripcion=None) -> None:
+    vista = discord.ui.LayoutView(timeout=None)
+    caja = discord.ui.Container(accent_colour=color)
+    caja.add_item(discord.ui.TextDisplay(f"## {titulo}"))
+    caja.add_item(discord.ui.Separator())
+    caja.add_item(discord.ui.TextDisplay(
+        "\n\n".join(f"**{nombre}**\n{valor}" for nombre, valor in campos)[:3800]))
+    opciones = {}
+    if transcripcion:
+        nombre, texto = transcripcion
+        opciones["file"] = discord.File(io.BytesIO(texto.encode("utf-8")), filename=nombre, spoiler=True)
+        caja.add_item(discord.ui.Separator())
+        caja.add_item(discord.ui.TextDisplay("**Transcripción** (oculta, ábrela si la necesitas)"))
+        caja.add_item(discord.ui.File(f"attachment://SPOILER_{nombre}", spoiler=True))
+    vista.add_item(caja)
+    try:
+        canal = client.get_channel(CANAL_LOGS) or await client.fetch_channel(CANAL_LOGS)
+        await canal.send(view=vista, allowed_mentions=discord.AllowedMentions.none(), **opciones)
+    except discord.HTTPException:
+        log.exception("No se pudo enviar el registro")
+        # Al cerrar, sin registro no se borra el ticket
+        if transcripcion:
+            raise
 
 
 class Panel(discord.ui.LayoutView):
@@ -245,6 +373,7 @@ class Bot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
+        intents.message_content = True
         super().__init__(
             intents=intents,
             activity=discord.Activity(
@@ -258,9 +387,7 @@ class Bot(discord.Client):
     async def setup_hook(self):
         # Mantiene activos los botones después de reiniciar
         self.add_view(Panel())
-        cierre = discord.ui.LayoutView(timeout=None)
-        cierre.add_item(discord.ui.ActionRow(BotonCerrar()))
-        self.add_view(cierre)
+        self.add_dynamic_items(BotonCerrar)
         self.tarea_panel = self.loop.create_task(publicar_panel())
         try:
             await self.tree.sync(guild=discord.Object(id=GUILD_ID))
