@@ -793,6 +793,7 @@ CANAL_LOG_CALIF = 1582967331464945756
 # Del rango más alto al más bajo (los separadores no cuentan)
 JERARQUIA = [
     (1440386417774559342, "SS"), (1440386417762242589, "SSS"), (1576668551354523678, "SE"),
+    (1581339692979331093, "DVC"), (1440386417762242588, "DE"),
     (1500982743176184028, "DA"), (1569880357891735632, "AUX"), (1537257900433604669, "G"),
     (1440386417741004837, "C"), (1440386417749655685, "PP"),
 ]
@@ -811,6 +812,8 @@ GRUPOS_JERARQUIA_SAT = [
         1576668551354523678,  # SE — Secretario Ejecutivo
     ]),
     (1570544321298698250, [
+        1581339692979331093,  # DVC — Director de Vinculación Ciudadana
+        1440386417762242588,  # DE — Director Ejecutivo
         1500982743176184028,  # DA — Director Administrativo
     ]),
     (1532791806536843498, [
@@ -1589,8 +1592,17 @@ SERVIDOR = discord.Object(id=GUILD_ID)
 async def on_member_update(antes: discord.Member, despues: discord.Member):
     if despues.guild.id != GUILD_ID or antes.roles == despues.roles:
         return
-    await asyncio.sleep(3)  # espera a que termine de aplicarse una aceptación
-    await poner_apodo(despues.guild.get_member(despues.id) or despues)
+
+    # Actualiza el panel cuando se añade o quita cualquiera de los rangos publicados.
+    roles_panel = {rol_id for _, rangos in GRUPOS_JERARQUIA_SAT for rol_id in rangos}
+    roles_cambiados = {rol.id for rol in antes.roles} ^ {rol.id for rol in despues.roles}
+    if roles_cambiados & roles_panel:
+        programar_actualizacion_jerarquia_sat()
+
+    # Espera a que termine la aceptación/cambio de rango y aplica el prefijo correcto.
+    await asyncio.sleep(3)
+    miembro_actual = despues.guild.get_member(despues.id) or despues
+    await poner_apodo(miembro_actual)
 
 
 @client.tree.command(name="calificar", description="Califica a un trabajador del SAT", guild=SERVIDOR)
