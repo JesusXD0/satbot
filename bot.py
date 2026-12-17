@@ -1670,6 +1670,11 @@ async def estado_bot(i: discord.Interaction):
         "👨‍💻 **Creado por:** Yoru / jasp423\n🚆 **Activo por:** Railway"))
 
 
+import sys
+import empresas
+empresas.instalar(sys.modules[__name__])
+
+
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Falta la variable DISCORD_TOKEN en Railway.")
