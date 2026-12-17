@@ -131,10 +131,15 @@ def ficha(rol, suspendida: bool):
 
 
 def paginas_panel(guild) -> list[list[object]]:
-    """Agrupa las empresas por categoría y mantiene cada ficha completa."""
+    """
+    Divide el panel por cantidad de componentes, no por caracteres.
+    Discord limita cada Container/LayoutView a 40 componentes anidados.
+    Se usan como máximo 6 fichas por página para dejar margen a separadores,
+    encabezados, galería y botón de configuración.
+    """
     fuera = suspendidas()
-    paginas: list[list[object]] = [[]]
-    largo = 0
+    paginas: list[list[object]] = []
+    MAX_FICHAS_POR_PAGINA = 6
 
     for titulo, _, ids in GRUPOS:
         encabezado = (
@@ -143,23 +148,24 @@ def paginas_panel(guild) -> list[list[object]]:
             else "# <:emps:1583198456321806356> Empresas Seguridad"
         )
 
-        elementos = [encabezado]
-        fichas = [
-            ficha(rol, rol.id in fuera)
-            for rol in (guild.get_role(rid) for rid in ids)
+        roles = [
+            rol for rol in (guild.get_role(rid) for rid in ids)
             if activa(rol)
         ]
-        elementos.extend(fichas or ["*Sin empresas registradas.*"])
 
-        for elemento in elementos:
-            estimado = len(elemento) if isinstance(elemento, str) else 300
-            if largo + estimado > 3500 and paginas[-1]:
-                paginas.append([])
-                largo = 0
-            paginas[-1].append(elemento)
-            largo += estimado
+        if not roles:
+            paginas.append([encabezado, "*Sin empresas registradas.*"])
+            continue
 
-    return paginas
+        # Una página por cada bloque de hasta seis empresas.
+        for inicio in range(0, len(roles), MAX_FICHAS_POR_PAGINA):
+            bloque = roles[inicio:inicio + MAX_FICHAS_POR_PAGINA]
+            elementos: list[object] = [encabezado]
+            elementos.extend(ficha(rol, rol.id in fuera) for rol in bloque)
+            paginas.append(elementos)
+
+    return paginas or [["# <:emp:1583198840046231743> Empresas",
+                        "*Sin empresas registradas.*"]]
 
 
 def boton_config():
