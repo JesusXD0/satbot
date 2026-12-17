@@ -384,7 +384,7 @@ class Bot(discord.Client):
         )
         self.tree = app_commands.CommandTree(self)
 
-       async def setup_hook(self):
+    async def setup_hook(self):
         log.info("Paso 1: preparando botones")
         self.add_view(Panel())
         self.add_dynamic_items(BotonCerrar)
