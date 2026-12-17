@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import secrets
+from urllib.parse import urlparse
 from pathlib import Path
 
 import discord
@@ -893,6 +895,428 @@ class Bot(discord.Client):
 
 
 client = Bot()
+
+
+# ───────────── EDITOR /embed ─────────────
+DATOS = Path(VOLUMEN or Path(__file__).parent)
+BORRADORES = DATOS / "borradores.json"
+IMAGENES = DATOS / "embed_imagenes"
+COLORES = {"Azul SAT": 0x206694, "Negro": 0x0F0F0F, "Dorado": 0x9C723D, "Rojo": 0xDD2E44,
+           "Verde": 0x78B159, "Morado": 0x9B5DE5, "Gris": 0x46484E}
+
+
+def leer_borradores() -> dict:
+    return json.loads(BORRADORES.read_text(encoding="utf-8")) if BORRADORES.exists() else {}
+
+
+def tarjeta(b: dict):
+    """Devuelve (componentes, archivos) de un borrador."""
+    archivos = []
+    color = b["color"] if isinstance(b["color"], int) else COLORES[b["color"]]
+    caja = discord.ui.Container(accent_colour=discord.Colour(color))
+
+    def origen(valor: str):
+        if valor.startswith("http"):
+            return valor
+        ruta = IMAGENES / valor
+        if not ruta.exists():
+            return None
+        if all(a.filename != valor for a in archivos):
+            archivos.append(discord.File(ruta, filename=valor))
+        return f"attachment://{valor}"
+
+    for bloque in b["bloques"]:
+        tipo = bloque["t"]
+        if tipo == "texto":
+            caja.add_item(discord.ui.TextDisplay(bloque["v"]))
+        elif tipo == "sep":
+            caja.add_item(discord.ui.Separator())
+        elif tipo == "sec":
+            mini = origen(bloque["img"])
+            caja.add_item(discord.ui.Section(bloque["v"], accessory=discord.ui.Thumbnail(mini))
+                          if mini else discord.ui.TextDisplay(bloque["v"]))
+        elif tipo == "links":
+            for n in range(0, len(bloque["v"]), 5):
+                caja.add_item(discord.ui.ActionRow(*[
+                    discord.ui.Button(label=t[:80], url=u) for t, u in bloque["v"][n:n + 5]]))
+        else:
+            fotos = [discord.MediaGalleryItem(u) for u in map(origen, bloque["v"]) if u]
+            if fotos:
+                caja.add_item(discord.ui.MediaGallery(*fotos))
+    caja.add_item(discord.ui.Separator())
+    caja.add_item(discord.ui.TextDisplay(PIE))
+    arriba = "\n".join(x for x in (" ".join(b["ping"]), b.get("arriba", "")) if x)
+    partes = [discord.ui.TextDisplay(arriba)] if arriba else []
+    partes.append(caja)
+    if b.get("abajo"):
+        partes.append(discord.ui.TextDisplay(b["abajo"]))
+    return partes, archivos
+
+
+def nuevo_borrador() -> dict:
+    return {"color": "Azul SAT", "ping": [], "bloques": [], "arriba": "", "abajo": ""}
+
+
+def piezas(m: discord.Message) -> dict:
+    """Convierte cualquier mensaje (embed clásico o V2) en un borrador."""
+    b = nuevo_borrador()
+    bloques = b["bloques"]
+    fuera = {"arriba": [], "abajo": []}
+
+    def texto(t):
+        if not t or t == PIE:
+            return
+        if bloques and bloques[-1]["t"] == "texto" and len(bloques[-1]["v"]) + len(t) < 3900:
+            bloques[-1]["v"] += "\n" + t
+        else:
+            bloques.append({"t": "texto", "v": t[:4000]})
+
+    def enlaces(botones):
+        validos = [[x.label or str(x.emoji), x.url] for x in botones if getattr(x, "url", None)]
+        if validos:
+            bloques.append({"t": "links", "v": validos})
+
+    def recorrer(c):
+        if c.type == discord.ComponentType.text_display:
+            texto(c.content)
+        elif c.type == discord.ComponentType.separator:
+            bloques.append({"t": "sep"})
+        elif c.type == discord.ComponentType.media_gallery:
+            bloques.append({"t": "img", "v": [x.media.url for x in c.items]})
+        elif c.type == discord.ComponentType.section:
+            t = "\n".join(x.content for x in c.children)
+            mini = getattr(c.accessory, "media", None)
+            if mini:
+                bloques.append({"t": "sec", "v": t, "img": mini.url})
+            else:
+                texto(t)
+                enlaces([c.accessory])
+        elif c.type == discord.ComponentType.action_row:
+            enlaces(c.children)
+
+    cajas = [c for c in m.components if c.type == discord.ComponentType.container]
+    if m.flags.components_v2:
+        lado = "arriba"
+        for c in m.components:
+            if c.type == discord.ComponentType.container:
+                lado = "abajo"
+                if c.accent_colour:
+                    b["color"] = c.accent_colour.value
+                if bloques:
+                    bloques.append({"t": "sep"})
+                for hijo in c.children:
+                    recorrer(hijo)
+            elif cajas and c.type == discord.ComponentType.text_display:
+                fuera[lado].append(c.content)
+            else:
+                recorrer(c)
+    else:
+        if m.content:
+            fuera["arriba"].append(m.content)
+        for e in (x for x in m.embeds if x.type == "rich"):
+            if bloques:
+                bloques.append({"t": "sep"})
+            if e.colour:
+                b["color"] = e.colour.value
+            titulo = f"## [{e.title}]({e.url})" if e.title and e.url else f"## {e.title}" if e.title else ""
+            cabeza = "\n".join(x for x in (f"-# {e.author.name}" if e.author.name else "", titulo,
+                                           e.description or "") if x)
+            if e.thumbnail.url:
+                bloques.append({"t": "sec", "v": cabeza or "\u200b", "img": e.thumbnail.url})
+            else:
+                texto(cabeza)
+            texto("\n\n".join(f"**{f.name}**\n{f.value}" for f in e.fields))
+            if e.image.url:
+                bloques.append({"t": "img", "v": [e.image.url]})
+            pie = [e.footer.text] if e.footer.text else []
+            if e.timestamp:
+                pie.append(f"<t:{int(e.timestamp.timestamp())}:f>")
+            texto(f"-# {' · '.join(pie)}" if pie else "")
+        for c in m.components:
+            recorrer(c)
+        sueltas = [a.url for a in m.attachments if (a.content_type or "").startswith("image/")]
+        if sueltas and not m.embeds:
+            bloques.append({"t": "img", "v": sueltas[:10]})
+    while bloques and bloques[-1]["t"] == "sep":
+        bloques.pop()
+    b["arriba"], b["abajo"] = ("\n".join(fuera[k])[:1500] for k in ("arriba", "abajo"))
+    return b
+
+
+async def copiar_imagen(url: str) -> str:
+    """Guarda las imágenes de Discord, porque sus enlaces caducan."""
+    partes = urlparse(url)
+    if partes.hostname not in ("cdn.discordapp.com", "media.discordapp.net"):
+        return url
+    IMAGENES.mkdir(parents=True, exist_ok=True)
+    nombre = secrets.token_hex(6) + (os.path.splitext(partes.path)[1].lower() or ".png")
+    (IMAGENES / nombre).write_bytes(await client.http.get_from_cdn(url))
+    return nombre
+
+
+class ModalCargar(discord.ui.Modal, title="Cargar un mensaje"):
+    enlace = discord.ui.TextInput(label="Enlace o ID del mensaje", max_length=200)
+
+    def __init__(self, editor):
+        super().__init__()
+        self.editor = editor
+
+    async def on_submit(self, i: discord.Interaction):
+        valor = self.enlace.value.strip()
+        partes = re.search(r"channels/(\d+)/(\d+)/(\d+)", valor)
+        if partes and int(partes[1]) == i.guild_id:
+            canal_id, mensaje_id = int(partes[2]), int(partes[3])
+        elif valor.isdecimal():
+            canal_id, mensaje_id = i.channel_id, int(valor)
+        else:
+            return await i.response.send_message("Pega un enlace o ID de este servidor.", ephemeral=True)
+        await i.response.defer()
+        try:
+            canal = i.guild.get_channel_or_thread(canal_id) or await i.guild.fetch_channel(canal_id)
+            permisos = canal.permissions_for(i.user)
+            if not (permisos.view_channel and permisos.read_message_history):
+                return await i.followup.send("No tienes acceso a ese canal.", ephemeral=True)
+            b = piezas(await canal.fetch_message(mensaje_id))
+            for bloque in b["bloques"]:
+                if bloque["t"] == "img":
+                    bloque["v"] = [await copiar_imagen(u) for u in bloque["v"]]
+                elif bloque["t"] == "sec":
+                    bloque["img"] = await copiar_imagen(bloque["img"])
+        except discord.HTTPException:
+            return await i.followup.send("No pude leer ese mensaje.", ephemeral=True)
+        if not (b["bloques"] or b["arriba"]):
+            return await i.followup.send("Ese mensaje no tiene contenido que cargar.", ephemeral=True)
+        self.editor.b = b
+        await self.editor.guardar(i)
+
+
+class ModalFuera(discord.ui.Modal, title="Texto fuera de la tarjeta"):
+    arriba = discord.ui.TextInput(label="Arriba", required=False, max_length=1500,
+                                  style=discord.TextStyle.paragraph)
+    abajo = discord.ui.TextInput(label="Abajo", required=False, max_length=1500,
+                                 style=discord.TextStyle.paragraph)
+
+    def __init__(self, editor):
+        super().__init__()
+        self.editor = editor
+        self.arriba.default = editor.b.get("arriba")
+        self.abajo.default = editor.b.get("abajo")
+
+    async def on_submit(self, i):
+        self.editor.b.update(arriba=self.arriba.value, abajo=self.abajo.value)
+        await self.editor.guardar(i)
+
+
+class Editor(discord.ui.LayoutView):
+    def __init__(self, autor: int, canal, sel: int | None = None, titulo: str | None = None):
+        super().__init__(timeout=1800)
+        self.autor, self.canal, self.titulo = autor, canal, titulo
+        self.b = leer_borradores().get(str(autor)) or nuevo_borrador()
+        n = len(self.b["bloques"])
+        self.sel = sel if sel is not None and sel < n else None
+        partes, self.archivos = tarjeta(self.b)
+        self.add_item(discord.ui.TextDisplay(f"**Editor** · Se enviará en {canal.mention} · Bloques {n}/12"))
+        try:
+            for p in partes:
+                self.add_item(p)
+        except ValueError:
+            self.add_item(discord.ui.TextDisplay("Vista previa demasiado grande; se puede enviar igual."))
+
+        color = discord.ui.Select(placeholder="Color", options=[
+            discord.SelectOption(label=c, default=c == self.b["color"]) for c in COLORES])
+        color.callback = self.cambiar_color
+        self.add_item(discord.ui.ActionRow(color))
+        if n:
+            nombres = {"texto": "Texto", "sep": "Separador", "img": "Imágenes", "sec": "Texto con miniatura",
+                       "links": "Botones de enlace"}
+            lista = discord.ui.Select(placeholder="Elige un bloque para editar, mover o quitar", options=[
+                discord.SelectOption(label=f"{i + 1}. {nombres[x['t']]} {str(x.get('v', ''))[:60]}",
+                                     value=str(i), default=i == self.sel)
+                for i, x in enumerate(self.b["bloques"][:25])])
+            lista.callback = self.elegir
+            self.add_item(discord.ui.ActionRow(lista))
+
+        lleno, nada = n >= 12, self.sel is None
+        filas = [
+            [("+ Texto", self.mas_texto, lleno), ("+ Imagen", self.mas_imagen, lleno),
+             ("+ Separador", self.mas_sep, lleno), ("Ping", self.ping, False)],
+            [("Editar", self.editar, nada), ("Quitar", self.quitar, nada),
+             ("Subir", self.subir, nada or self.sel == 0), ("Bajar", self.bajar, nada or self.sel == n - 1)],
+            [("Enviar", self.enviar, not n and not self.b.get("arriba")), ("Cargar mensaje", self.cargar, False),
+             ("Texto fuera", self.fuera, False), ("Guardar y salir", self.salir, False),
+             ("Borrar borrador", self.borrar, False)],
+        ]
+        for fila in filas:
+            botones = []
+            for texto, accion, apagado in fila:
+                x = discord.ui.Button(label=texto, disabled=apagado, style=discord.ButtonStyle.secondary)
+                x.callback = accion
+                botones.append(x)
+            self.add_item(discord.ui.ActionRow(*botones))
+
+    async def interaction_check(self, i: discord.Interaction) -> bool:
+        return i.user.id == self.autor
+
+    async def guardar(self, i: discord.Interaction, sel: int | None = None):
+        datos = leer_borradores()
+        datos[str(self.autor)] = self.b
+        BORRADORES.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        nuevo = Editor(self.autor, self.canal, sel, self.titulo)
+        self.stop()
+        metodo = i.edit_original_response if i.response.is_done() else i.response.edit_message
+        await metodo(view=nuevo, attachments=nuevo.archivos,
+                     allowed_mentions=discord.AllowedMentions.none())
+
+    async def cargar(self, i):
+        await i.response.send_modal(ModalCargar(self))
+
+    async def fuera(self, i):
+        await i.response.send_modal(ModalFuera(self))
+
+    async def salir(self, i):
+        v = discord.ui.LayoutView()
+        v.add_item(discord.ui.TextDisplay("Borrador guardado. Usa **/embed** para continuar."))
+        self.stop()
+        await i.response.edit_message(view=v, attachments=[])
+
+    async def cambiar_color(self, i):
+        self.b["color"] = i.data["values"][0]
+        await self.guardar(i, self.sel)
+
+    async def elegir(self, i):
+        await self.guardar(i, int(i.data["values"][0]))
+
+    async def mas_texto(self, i):
+        await i.response.send_modal(ModalTexto(self))
+
+    async def mas_imagen(self, i):
+        await i.response.send_modal(ModalImagen(self))
+
+    async def mas_sep(self, i):
+        self.b["bloques"].append({"t": "sep"})
+        await self.guardar(i, len(self.b["bloques"]) - 1)
+
+    async def ping(self, i):
+        await i.response.send_modal(ModalPing(self))
+
+    async def editar(self, i):
+        tipo = self.b["bloques"][self.sel]["t"]
+        if tipo in ("sep", "links"):
+            return await i.response.send_message("Ese bloque solo se mueve o se quita.", ephemeral=True)
+        await i.response.send_modal((ModalImagen if tipo == "img" else ModalTexto)(self, self.sel))
+
+    async def quitar(self, i):
+        self.b["bloques"].pop(self.sel)
+        await self.guardar(i)
+
+    async def mover(self, i, paso: int):
+        x, a, z = self.b["bloques"], self.sel, self.sel + paso
+        x[a], x[z] = x[z], x[a]
+        await self.guardar(i, z)
+
+    async def subir(self, i):
+        await self.mover(i, -1)
+
+    async def bajar(self, i):
+        await self.mover(i, 1)
+
+    async def borrar(self, i):
+        self.b = nuevo_borrador()
+        await self.guardar(i)
+
+    async def enviar(self, i):
+        await i.response.defer(ephemeral=True)
+        partes, archivos = tarjeta(self.b)
+        v = discord.ui.LayoutView(timeout=None)
+        for p in partes:
+            v.add_item(p)
+        try:
+            permitidas = discord.AllowedMentions(everyone=False, users=True, roles=True)
+            if isinstance(self.canal, discord.ForumChannel):
+                hilo = await self.canal.create_thread(name=self.titulo or "Publicación", view=v,
+                                                      files=archivos, allowed_mentions=permitidas)
+                m = hilo.message
+            else:
+                m = await self.canal.send(view=v, files=archivos, allowed_mentions=permitidas)
+        except discord.HTTPException as error:
+            return await i.followup.send(f"No pude enviarla: {error}", ephemeral=True)
+        await i.followup.send(f"Publicada: {m.jump_url}", ephemeral=True)
+
+
+def poner(editor: Editor, bloque: dict, indice: int | None) -> int:
+    if indice is None:
+        editor.b["bloques"].append(bloque)
+        return len(editor.b["bloques"]) - 1
+    editor.b["bloques"][indice] = bloque
+    return indice
+
+
+class ModalTexto(discord.ui.Modal, title="Texto de la tarjeta"):
+    texto = discord.ui.TextInput(label="Texto (admite markdown)", max_length=4000,
+                                 style=discord.TextStyle.paragraph)
+
+    def __init__(self, editor: Editor, indice: int | None = None):
+        super().__init__()
+        self.editor, self.indice = editor, indice
+        if indice is not None:
+            self.texto.default = editor.b["bloques"][indice]["v"]
+
+    async def on_submit(self, i):
+        previo = self.editor.b["bloques"][self.indice] if self.indice is not None else {"t": "texto"}
+        sel = poner(self.editor, {**previo, "v": self.texto.value}, self.indice)
+        await self.editor.guardar(i, sel)
+
+
+class ModalImagen(discord.ui.Modal, title="Imagen"):
+    link = discord.ui.Label(text="Link (opcional)",
+                            component=discord.ui.TextInput(required=False, max_length=500))
+    archivos = discord.ui.Label(text="O sube imágenes (opcional)",
+                                component=discord.ui.FileUpload(required=False, min_values=0, max_values=4))
+
+    def __init__(self, editor: Editor, indice: int | None = None):
+        super().__init__()
+        self.editor, self.indice = editor, indice
+
+    async def on_submit(self, i):
+        link = self.link.component.value.strip()
+        fotos = [link] if link.startswith("http") else []
+        IMAGENES.mkdir(parents=True, exist_ok=True)
+        for a in self.archivos.component.values:
+            if (a.content_type or "").startswith("image/") and a.size <= 8_000_000:
+                nombre = secrets.token_hex(6) + os.path.splitext(a.filename)[1].lower()
+                await a.save(IMAGENES / nombre)
+                fotos.append(nombre)
+        if not fotos:
+            return await i.response.send_message("Pon un link válido o sube una imagen.", ephemeral=True)
+        await self.editor.guardar(i, poner(self.editor, {"t": "img", "v": fotos}, self.indice))
+
+
+class ModalPing(discord.ui.Modal, title="Ping"):
+    quien = discord.ui.Label(text="¿A quién mencionar?", component=discord.ui.MentionableSelect(
+        required=False, min_values=0, max_values=10))
+
+    def __init__(self, editor: Editor):
+        super().__init__()
+        self.editor = editor
+
+    async def on_submit(self, i):
+        self.editor.b["ping"] = [x.mention for x in self.quien.component.values]
+        await self.editor.guardar(i)
+
+
+@client.tree.command(name="embed", description="Crea una tarjeta personalizada",
+                     guild=discord.Object(id=GUILD_ID))
+@app_commands.default_permissions(manage_roles=True)
+@app_commands.checks.has_permissions(manage_roles=True)
+async def embed_cmd(i: discord.Interaction, canal: discord.TextChannel | discord.ForumChannel | None = None,
+                    titulo: app_commands.Range[str, 1, 100] | None = None):
+    if isinstance(canal, discord.ForumChannel) and not titulo:
+        return await i.response.send_message("Para un foro, llena también la opción **titulo**.", ephemeral=True)
+    editor = Editor(i.user.id, canal or i.channel, titulo=titulo)
+    await i.response.send_message(view=editor, files=editor.archivos, ephemeral=True,
+                                  allowed_mentions=discord.AllowedMentions.none())
+
+
 
 
 @client.event
