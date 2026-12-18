@@ -1674,6 +1674,8 @@ import sys
 import empresas
 empresas.instalar(sys.modules[__name__])
 
+import servicio
+servicio.instalar(sys.modules[__name__])
 
 if __name__ == "__main__":
     if not TOKEN:
