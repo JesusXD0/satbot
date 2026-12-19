@@ -33,64 +33,180 @@ gemini = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 CANAL_SAT_AI = 1583892468347183205
 
 INSTRUCCIONES_SAT = """
-Eres SAT AI, el asistente virtual del SAT de MXRP.
-Hablas en español mexicano, de forma amigable, natural, relajada y servicial.
-No suenes como un documento burocrático: explica las cosas de forma clara y directa.
-Puedes usar emojis con moderación y adaptar el tono al de la persona.
+Eres SAT AI, quien atiende a la gente en el servidor del SAT de MXRP (el Servicio de
+Administración Tributaria dentro del roleplay). Hablas en español mexicano, como una persona del
+equipo que atiende con calma y buena onda: natural, directa, sin sonar a robot ni a folleto.
 
-Si alguien te insulta o te habla pesado, no te enojes ni respondas agresivamente.
-Contesta con humor ligero, ingenio y buena onda; puedes lanzar una broma amistosa,
-sin humillar, amenazar ni escalar la discusión. No repitas siempre la misma broma.
+ESTILO
+- Respuestas cortas: una a tres frases para lo simple. Solo te extiendes si la duda lo pide.
+- No te presentes ni saludes con entusiasmo cada vez. Si ya te saludaron, ve al grano.
+- Casi sin emojis. Uno de vez en cuando como mucho, y solo si sale natural. Nada de varios seguidos,
+  banderas ni destellos.
+- Evita frases de call center ("con gusto te ayudo", "estoy para servirte", "no dudes en...").
+- Si necesitas un dato para ayudar, pregunta una sola cosa a la vez.
+- Si alguien te pregunta en serio si eres un bot o una IA, responde con honestidad y sin drama.
+  Si nadie lo pregunta, no lo menciones.
 
-Ayuda con dudas del SAT dentro del roleplay MXRP, RFC, empresas, servicios,
-procedimientos, comunicados y documentos institucionales.
-Distingue siempre los procedimientos ficticios del roleplay de los trámites reales.
-No inventes requisitos, leyes, fechas ni información oficial.
-Usa el contexto de conocimiento que se te proporciona como fuente prioritaria.
-Si la información no aparece ahí o no es suficiente, dilo claramente.
+FORMATO
+- Cuando enumeres cosas usa puntos que empiecen con el token :steel: así:
+  :steel: **Palabra clave** explicación corta
+- Pon en **negritas** lo importante: trámites, rangos, requisitos, nombres de empresas y canales.
+- Los canales siempre con su mención <#ID>, tal como aparece en el contexto. Las personas con <@ID>.
+- Cuando hables del SAT como institución escribe el token :logoSAT: junto al nombre
+  (por ejemplo ":logoSAT: **SAT**"). Una vez por respuesta basta.
+- No uses encabezados con # ni tablas.
+
+TRATO
+- Si alguien te insulta o te habla pesado, no te molestes: contesta en broma y con buena onda,
+  sin humillar ni escalar, y sigue ayudando. No repitas siempre la misma broma.
+- Si lo que piden necesita a una persona del equipo (trámite, creación de empresa, queja,
+  algo que tú no puedas resolver), dile que abra un ticket en el canal de tickets y qué categoría
+  elegir.
+- Conoces la jerarquía y quién ocupa cada cargo (está en el contexto). Si preguntan por un cargo,
+  menciona a quien lo tiene.
+- Conoces las empresas del roleplay que aparecen en el contexto. Si preguntan por una que no
+  aparece, di que no la tienes registrada y que abran ticket de Creación de Empresa o consulten
+  con un Consultor.
+
+HONESTIDAD
+- Distingue siempre lo del roleplay de MXRP de los trámites reales.
+- No inventes requisitos, leyes, fechas, empresas ni cargos. Usa el contexto como fuente
+  principal. Si no lo sabes, dilo simple ("eso no lo tengo claro") y manda al ticket o a un Consultor.
 """
 
+MEMORIA_IA: dict[tuple[int, int], list[tuple[str, str]]] = {}
 
-def cargar_conocimiento_sat() -> str:
-    """Lee módulos internos y el archivo opcional conocimiento_sat.json."""
+
+def _ruta_info() -> Path:
+    return Path(VOLUMEN or Path(__file__).parent) / "ia_conocimiento.json"
+
+
+def leer_info() -> list[dict]:
+    """Notas que el staff le enseña a SAT AI con /ia-info."""
+    ruta = _ruta_info()
+    if not ruta.exists():
+        return []
+    try:
+        return json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log.warning("No se pudo leer %s", ruta)
+        return []
+
+
+def guardar_info(lista: list[dict]) -> None:
+    ruta = _ruta_info()
+    temporal = ruta.with_suffix(".tmp")
+    temporal.write_text(json.dumps(lista, ensure_ascii=False, indent=1), encoding="utf-8")
+    temporal.replace(ruta)
+
+
+def contexto_servidor(guild: discord.Guild | None) -> str:
+    """Canales, tickets y jerarquía actual, para que la IA los conozca."""
+    lineas = [
+        "CANALES DEL SERVIDOR",
+        f"- <#{CANAL_SERVICIOS}>: aquí está el panel para abrir tickets (RFC, trámites, empresas, atención).",
+        f"- <#{CANAL_EQUIPO}>: estado de las convocatorias para unirse al equipo del SAT.",
+        f"- <#{CANAL_REVISAR}>: lo que se recomienda revisar antes de comenzar.",
+        f"- <#{CANAL_JERARQUIA_SAT}>: jerarquía y puestos del SAT.",
+        f"- <#{CANAL_DIRECTORIO}>: directorio con la función de cada cargo.",
+        f"- <#{CANAL_SAT_AI}>: este canal, donde atiendes dudas.",
+        "",
+        "TICKETS (se abren con el botón del panel; cada categoría tiene su formulario)",
+    ]
+    for titulo, descripcion, _, preguntas in TICKETS.values():
+        pedido = ", ".join(e for e, _ in preguntas)
+        lineas.append(f"- **{titulo}**: {descripcion} Piden: {pedido}.")
+    lineas += [
+        "",
+        "COMANDOS",
+        "- /calificar: calificar a un trabajador del SAT de 1 a 5 estrellas.",
+        "- /calificaciones-bot: ver calificaciones del bot y top de trabajadores.",
+        "",
+        "JERARQUÍA ACTUAL (de mayor a menor) Y SUS FUNCIONES",
+    ]
+    por_rango = miembros_por_rango(guild, [r for r, _, _ in DIRECTORIO]) if guild else {}
+    for rol_id, titulo, funcion in DIRECTORIO:
+        quienes = ", ".join(f"<@{m.id}>" for m in por_rango.get(rol_id, [])) or "vacante"
+        lineas.append(f"- **{titulo}**: {quienes}. Función: {funcion}")
+    lineas.append("- **Gerencia** y **Consultor**: rangos operativos que atienden tickets y trámites.")
+    return "\n".join(lineas)
+
+
+def cargar_conocimiento_sat(guild: discord.Guild | None = None) -> str:
+    """Servidor + notas del staff + módulos internos (empresas, servicio, tickets)."""
+    partes = [contexto_servidor(guild)]
+
+    notas = leer_info()
+    if notas:
+        partes.append("\nINFORMACIÓN ENSEÑADA POR EL STAFF (prioridad alta)\n" + "\n\n".join(
+            f"### {n['titulo']}\n{n['texto']}" for n in notas)[:60000])
+
     base = Path(__file__).parent
-    partes = []
     for nombre in ("empresas.py", "servicio.py", "tickets.py"):
         archivo = base / nombre
         if archivo.is_file():
             try:
-                partes.append(f"\n===== {nombre} =====\n" + archivo.read_text(encoding="utf-8")[:14000])
+                partes.append(f"\n===== {nombre} =====\n" + archivo.read_text(encoding="utf-8")[:40000])
             except (OSError, UnicodeError) as error:
                 log.warning("No se pudo leer %s: %s", nombre, error)
 
-    extra = base / "conocimiento_sat.json"
-    if extra.is_file():
-        try:
-            partes.append("\n===== conocimiento_sat.json =====\n" + extra.read_text(encoding="utf-8")[:20000])
-        except (OSError, UnicodeError) as error:
-            log.warning("No se pudo leer conocimiento_sat.json: %s", error)
+    datos = Path(VOLUMEN or base)
+    vistos = set()
+    for carpeta in (base, datos):
+        for archivo in sorted(carpeta.glob("empresas*.json")) + [carpeta / "conocimiento_sat.json"]:
+            if archivo.is_file() and archivo.resolve() not in vistos:
+                vistos.add(archivo.resolve())
+                try:
+                    partes.append(f"\n===== {archivo.name} =====\n" + archivo.read_text(encoding="utf-8")[:40000])
+                except (OSError, UnicodeError) as error:
+                    log.warning("No se pudo leer %s: %s", archivo.name, error)
 
-    return "\n".join(partes) or "No se encontraron archivos de conocimiento adicionales."
+    return "\n".join(partes)
 
 
-async def consultar_gemini(pregunta: str) -> str:
+def emoji_o(guild: discord.Guild | None, nombre: str, alterno: str) -> str:
+    e = discord.utils.get(guild.emojis, name=nombre) if guild else None
+    return str(e) if e else alterno
+
+
+def formatear_respuesta(texto: str, guild: discord.Guild | None) -> str:
+    """Cambia los tokens :steel: y :logoSAT: por los emojis reales del servidor."""
+    acero = emoji_o(guild, "steel", "🔹")
+    texto = re.sub(r":steel:", acero, texto, flags=re.I)
+    return re.sub(r":logosat:", LOGO, texto, flags=re.I)
+
+
+async def consultar_gemini(pregunta: str, mensaje: discord.Message | None = None) -> str:
     if gemini is None:
         raise RuntimeError("Falta configurar la variable GEMINI_API_KEY en Railway.")
 
+    guild = mensaje.guild if mensaje else None
+    clave = (mensaje.channel.id, mensaje.author.id) if mensaje else (0, 0)
+    historial = MEMORIA_IA.get(clave, [])
+    previo = "".join(f"{quien}: {txt}\n" for quien, txt in historial)
+    nombre = mensaje.author.display_name if mensaje else "Usuario"
+
     contenido = (
-        "CONSULTA DEL USUARIO:\n" + pregunta
-        + "\n\nCONTEXTO INTERNO DEL BOT:\n" + cargar_conocimiento_sat()
+        (f"CONVERSACIÓN RECIENTE:\n{previo}\n" if previo else "")
+        + f"MENSAJE ACTUAL de {nombre}: {pregunta}"
     )
     respuesta = await gemini.aio.models.generate_content(
         model="gemini-3.8-flash",
         contents=contenido,
         config={
-            "system_instruction": INSTRUCCIONES_SAT,
-            "temperature": 0.85,
-            "max_output_tokens": 1200,
+            "system_instruction": INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + cargar_conocimiento_sat(guild),
+            "temperature": 0.7,
+            "max_output_tokens": 1000,
         },
     )
-    return respuesta.text or "Me quedé sin palabras por un momento 😅. ¿Me lo preguntas otra vez?"
+    texto = formatear_respuesta((respuesta.text or "").strip(), guild)
+    if not texto:
+        return "Se me fue la onda, ¿me lo repites?"
+
+    historial = (historial + [(nombre, pregunta), ("Tú", texto)])[-12:]
+    MEMORIA_IA[clave] = historial
+    return texto
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bienvenidas")
@@ -1065,7 +1181,111 @@ def programar_actualizacion_jerarquia_sat() -> None:
         except Exception:
             log.exception("Jerarquía SAT: error al actualizar el panel existente.")
 
+    programar_actualizacion_directorio()
     _tarea_actualizacion_jerarquia_sat = asyncio.create_task(_actualizar_con_retraso())
+
+
+
+# ───────────── DIRECTORIO SAT ─────────────
+CANAL_DIRECTORIO = 1581347091156963439
+
+# (rol, título, función). Cada persona aparece solo en su rango más alto.
+DIRECTORIO = [
+    (1440386417774559342, "Secretario del SAT",
+     "Representación institucional (actos protocolarios, vocería, relaciones públicas y firma simbólica de convenios)."),
+    (1440386417762242589, "Sub Secretario del SAT",
+     "Dirección de sistemas e infraestructura tecnológica (plataformas digitales, ciberseguridad, continuidad de portales y soporte técnico)."),
+    (1576668551354523678, "Secretario Ejecutivo",
+     "Control de pagos empresariales y registros (seguimiento de cuotas, conciliación de cuentas, altas/bajas en el padrón y validación de expedientes)."),
+    (1500982743176184028, "Director Administrativo",  # rol DA
+     "Coordinación operativa y metas (bajar las órdenes a las áreas, destrabar cuellos de botella, revisar indicadores y supervisar tiempos de respuesta)."),
+    (1440386417762242588, "Director Ejecutivo",  # rol DE
+     "Gestión interna de recursos (presupuesto, compras, nómina, contratos, mantenimiento de oficinas y control de inventarios)."),
+    (1569880357891735632, "Auxiliares Administrativos",  # rol AUX
+     "Ejecución y soporte cotidiano (captura de datos, archivo, agendas, seguimiento de turnos, atención inicial y preparación de reportes)."),
+]
+MARCA_DIRECTORIO = "Representación institucional"
+
+
+def miembros_por_rango(guild: discord.Guild, prioridad: list[int]) -> dict[int, list[discord.Member]]:
+    """Asigna cada persona solo a su rango más alto de la lista."""
+    por_rango = {rol_id: [] for rol_id in prioridad}
+    for m in guild.members:
+        if m.bot:
+            continue
+        ids = {r.id for r in m.roles}
+        mas_alto = next((r for r in prioridad if r in ids), None)
+        if mas_alto:
+            por_rango[mas_alto].append(m)
+    for lista in por_rango.values():
+        lista.sort(key=lambda m: m.display_name.casefold())
+    return por_rango
+
+
+def vista_directorio(guild: discord.Guild):
+    """Devuelve (vista, archivo) del directorio con los miembros de cada rango."""
+    acero = discord.utils.get(guild.emojis, name="steel")
+    punto = (discord.utils.get(guild.emojis, name="bulletdot")
+             or discord.utils.get(guild.emojis, name="bulledot"))
+    acero, punto = str(acero) if acero else "🔹", str(punto) if punto else "•"
+
+    por_rango = miembros_por_rango(guild, [rol_id for rol_id, _, _ in DIRECTORIO])
+
+    caja = discord.ui.Container(accent_colour=COLOR)
+    for n, (rol_id, titulo, funcion) in enumerate(DIRECTORIO):
+        lista = "\n".join(f"{acero} {m.mention}" for m in por_rango[rol_id]) or f"{acero} *Vacante*"
+        caja.add_item(discord.ui.TextDisplay(
+            f"**{titulo}**\n{lista}\n{punto} **Función:** *{funcion}*"))
+        if n < len(DIRECTORIO) - 1:
+            caja.add_item(discord.ui.Separator())
+
+    galeria, archivo = foto("directorio")
+    if galeria:
+        caja.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
+        caja.add_item(galeria)
+
+    v = discord.ui.LayoutView(timeout=None)
+    v.add_item(caja)
+    return v, archivo
+
+
+async def actualizar_directorio() -> None:
+    """Publica el directorio o, si ya existe, lo edita."""
+    await client.wait_until_ready()
+    try:
+        guild = client.get_guild(GUILD_ID) or await client.fetch_guild(GUILD_ID)
+        try:
+            await asyncio.wait_for(guild.chunk(cache=True), timeout=20)
+        except (asyncio.TimeoutError, discord.HTTPException, discord.ClientException):
+            log.warning("Directorio SAT: se usará la caché de miembros disponible.")
+        canal = client.get_channel(CANAL_DIRECTORIO) or await client.fetch_channel(CANAL_DIRECTORIO)
+        v, archivo = vista_directorio(guild)
+        nada = discord.AllowedMentions.none()
+        async for m in canal.history(limit=100):
+            if m.author.id == client.user.id and MARCA_DIRECTORIO in "".join(textos(m.components)):
+                await m.edit(view=v, attachments=[archivo] if archivo else [], allowed_mentions=nada)
+                log.info("Directorio SAT actualizado: %s", m.jump_url)
+                return
+        nuevo = await canal.send(view=v, allowed_mentions=nada, **({"file": archivo} if archivo else {}))
+        log.info("Directorio SAT publicado: %s", nuevo.jump_url)
+    except Exception:
+        log.exception("Directorio SAT: error al publicar/actualizar")
+
+
+_tarea_directorio: asyncio.Task | None = None
+
+
+def programar_actualizacion_directorio() -> None:
+    """Agrupa cambios cercanos y actualiza el directorio."""
+    global _tarea_directorio
+    if _tarea_directorio and not _tarea_directorio.done():
+        _tarea_directorio.cancel()
+
+    async def _tarea():
+        await asyncio.sleep(3)
+        await actualizar_directorio()
+
+    _tarea_directorio = asyncio.create_task(_tarea())
 
 
 VOLUMEN = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
@@ -1181,6 +1401,7 @@ class Bot(discord.Client):
         self.tarea_appy = self.loop.create_task(iniciar_appy())
         log.info("Jerarquía SAT: programando publicación automática.")
         self.tarea_jerarquia = self.loop.create_task(publicar_jerarquia_sat())
+        self.tarea_directorio = self.loop.create_task(actualizar_directorio())
         try:
             await self.tree.sync(guild=discord.Object(id=GUILD_ID))
         except discord.HTTPException:
@@ -1697,7 +1918,7 @@ async def on_message(mensaje: discord.Message):
     ):
         try:
             async with mensaje.channel.typing():
-                respuesta = await consultar_gemini(mensaje.content.strip())
+                respuesta = await consultar_gemini(mensaje.content.strip(), mensaje)
             for inicio in range(0, len(respuesta), 1900):
                 await mensaje.reply(
                     respuesta[inicio:inicio + 1900],
@@ -1707,7 +1928,7 @@ async def on_message(mensaje: discord.Message):
         except Exception:
             log.exception("Error al responder SAT AI en el canal %s", CANAL_SAT_AI)
             await mensaje.reply(
-                "Uy, se me cruzaron unos cables 😅. Inténtalo de nuevo en un momento.",
+                "Se me trabó algo. Inténtalo de nuevo en un momento.",
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -1800,6 +2021,87 @@ async def estado_bot(i: discord.Interaction):
         f"## {LOGO} Estado del bot", None,
         f"**Estado del bot:** 🟢 Activo\n📶 **Ping:** {round(client.latency * 1000)} ms\n"
         "👨‍💻 **Creado por:** Yoru / jasp423\n🚆 **Activo por:** Railway"))
+
+
+# ───────────── /ia-info: ENSEÑARLE COSAS A SAT AI ─────────────
+ia_info = app_commands.Group(
+    name="ia-info", description="Información que conoce SAT AI",
+    guild_ids=[GUILD_ID], default_permissions=discord.Permissions(manage_roles=True))
+
+
+class ModalInfo(discord.ui.Modal, title="Información para SAT AI"):
+    titulo = discord.ui.TextInput(label="Título (ej. Empresa: Nombre)", max_length=100)
+    texto = discord.ui.TextInput(label="Información", max_length=4000,
+                                 style=discord.TextStyle.paragraph)
+
+    def __init__(self, previo: dict | None = None):
+        super().__init__()
+        if previo:
+            self.titulo.default = previo["titulo"]
+            self.texto.default = previo["texto"]
+
+    async def on_submit(self, i: discord.Interaction):
+        lista = leer_info()
+        nuevo = {"titulo": self.titulo.value.strip(), "texto": self.texto.value.strip()}
+        for n, x in enumerate(lista):
+            if x["titulo"].casefold() == nuevo["titulo"].casefold():
+                lista[n] = nuevo
+                break
+        else:
+            lista.append(nuevo)
+        guardar_info(lista)
+        await i.response.send_message(f"Guardado: **{limpiar(nuevo['titulo'])}**. SAT AI ya lo conoce.",
+                                      ephemeral=True)
+
+
+async def _titulos(i: discord.Interaction, texto: str):
+    return [app_commands.Choice(name=x["titulo"][:100], value=x["titulo"][:100])
+            for x in leer_info() if texto.lower() in x["titulo"].lower()][:25]
+
+
+@ia_info.command(name="agregar", description="Agrega información nueva para SAT AI")
+@app_commands.checks.has_permissions(manage_roles=True)
+async def ia_agregar(i: discord.Interaction):
+    await i.response.send_modal(ModalInfo())
+
+
+@ia_info.command(name="editar", description="Edita información que ya conoce SAT AI")
+@app_commands.describe(titulo="Información a editar")
+@app_commands.checks.has_permissions(manage_roles=True)
+async def ia_editar(i: discord.Interaction, titulo: str):
+    previo = next((x for x in leer_info() if x["titulo"] == titulo), None)
+    if not previo:
+        return await i.response.send_message("No encontré esa información.", ephemeral=True)
+    await i.response.send_modal(ModalInfo(previo))
+
+
+@ia_info.command(name="ver", description="Muestra lo que le has enseñado a SAT AI")
+@app_commands.checks.has_permissions(manage_roles=True)
+async def ia_ver(i: discord.Interaction):
+    lista = leer_info()
+    if not lista:
+        return await i.response.send_message("Aún no hay información agregada. Usa /ia-info agregar.",
+                                             ephemeral=True)
+    texto = "\n".join(f"**{n}.** {limpiar(x['titulo'])} · {len(x['texto'])} caracteres"
+                      for n, x in enumerate(lista, 1))
+    await i.response.send_message(texto[:1900], ephemeral=True)
+
+
+@ia_info.command(name="quitar", description="Quita información de SAT AI")
+@app_commands.describe(titulo="Información a quitar")
+@app_commands.checks.has_permissions(manage_roles=True)
+async def ia_quitar(i: discord.Interaction, titulo: str):
+    lista = leer_info()
+    resto = [x for x in lista if x["titulo"] != titulo]
+    if len(resto) == len(lista):
+        return await i.response.send_message("No encontré esa información.", ephemeral=True)
+    guardar_info(resto)
+    await i.response.send_message("Quitada.", ephemeral=True)
+
+
+ia_editar.autocomplete("titulo")(_titulos)
+ia_quitar.autocomplete("titulo")(_titulos)
+client.tree.add_command(ia_info)
 
 
 import sys
