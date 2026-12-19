@@ -1677,6 +1677,9 @@ empresas.instalar(sys.modules[__name__])
 import servicio
 servicio.instalar(sys.modules[__name__])
 
+import tickets
+tickets.instalar(sys.modules[__name__])
+
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Falta la variable DISCORD_TOKEN en Railway.")
