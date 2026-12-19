@@ -7,7 +7,9 @@ import re
 import secrets
 from urllib.parse import urlparse
 from pathlib import Path
-
+import os
+import discord
+from google import genai
 import discord
 from discord import app_commands
 
@@ -22,6 +24,45 @@ CANAL_PANEL = 1574838200319479918
 ROL_CONSULTOR = 1440386417741004837
 CANAL_LOGS = 1440386421834776653
 COLOR = discord.Colour(0x206694)
+
+
+# ───────────── SAT AI | GEMINI ─────────────
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+gemini = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+
+INSTRUCCIONES_SAT = """
+Eres SAT AI, el asistente virtual del Servicio de Administración Tributaria
+de nuestro servidor de roleplay MXRP.
+
+Tus funciones:
+- Resolver dudas sobre el SAT dentro del servidor.
+- Orientar sobre RFC y creación de empresas en el roleplay.
+- Explicar los servicios y procedimientos del servidor.
+- Redactar comunicados y documentos institucionales.
+- Mantener un trato profesional, claro y amable.
+
+Responde siempre en español.
+Distingue los procedimientos ficticios del roleplay de los trámites oficiales reales.
+No inventes requisitos, leyes, fechas ni información oficial.
+Si no tienes información suficiente, dilo claramente.
+"""
+
+
+async def consultar_gemini(pregunta: str) -> str:
+    if gemini is None:
+        raise RuntimeError("Falta configurar la variable GEMINI_API_KEY en Railway.")
+
+    respuesta = await gemini.aio.models.generate_content(
+        model="gemini-3.8-flash",
+        contents=pregunta,
+        config={
+            "system_instruction": INSTRUCCIONES_SAT,
+            "temperature": 0.7,
+            "max_output_tokens": 1200,
+        },
+    )
+
+    return respuesta.text or "No pude generar una respuesta. Inténtalo de nuevo."
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bienvenidas")
@@ -1704,6 +1745,32 @@ async def estado_bot(i: discord.Interaction):
         f"## {LOGO} Estado del bot", None,
         f"**Estado del bot:** 🟢 Activo\n📶 **Ping:** {round(client.latency * 1000)} ms\n"
         "👨‍💻 **Creado por:** Yoru / jasp423\n🚆 **Activo por:** Railway"))
+
+
+# ───────────── COMANDO SAT AI ─────────────
+@client.tree.command(
+    name="ia",
+    description="Consulta al asistente virtual SAT AI",
+    guild=discord.Object(id=GUILD_ID),
+)
+@app_commands.describe(pregunta="Escribe tu consulta al asistente")
+async def ia(interaction: discord.Interaction, pregunta: str):
+    await interaction.response.defer(thinking=True)
+
+    try:
+        respuesta = await consultar_gemini(pregunta)
+        # Discord limita cada mensaje a 2000 caracteres.
+        for inicio in range(0, len(respuesta), 2000):
+            await interaction.followup.send(
+                respuesta[inicio:inicio + 2000],
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+    except Exception:
+        log.exception("Error al consultar Gemini desde /ia")
+        await interaction.followup.send(
+            "❌ No pude consultar al asistente SAT AI. Revisa la configuración de Gemini o inténtalo más tarde.",
+            ephemeral=True,
+        )
 
 
 import sys
