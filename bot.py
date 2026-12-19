@@ -68,6 +68,18 @@ TRATO
   aparece, di que no la tienes registrada y que abran ticket de Creación de Empresa o consulten
   con un Consultor.
 
+INSTITUCIONES Y LINKS
+- Si en el contexto hay otras instituciones o servidores con su enlace, y alguien pregunta por
+  ellas o pide el link, envíalo completo y tal cual aparece, sin cambiarlo ni acortarlo.
+- Explica en una frase qué es la institución y pon el link al final. Nunca inventes ni
+  adivines un link: si no está en el contexto, di que no lo tienes y que abran ticket.
+
+TEXTOS LITERALES
+- Si un título de la información enseñada por el staff empieza con "TEXTUAL:", cuando alguien
+  pregunte por ese tema copia su contenido palabra por palabra, sin resumir, cambiar ni añadir
+  nada, salvo una frase corta de introducción si hace falta.
+- En todo lo demás, redacta con tus propias palabras.
+
 HONESTIDAD
 - Distingue siempre lo del roleplay de MXRP de los trámites reales.
 - No inventes requisitos, leyes, fechas, empresas ni cargos. Usa el contexto como fuente
@@ -98,6 +110,62 @@ def guardar_info(lista: list[dict]) -> None:
     temporal = ruta.with_suffix(".tmp")
     temporal.write_text(json.dumps(lista, ensure_ascii=False, indent=1), encoding="utf-8")
     temporal.replace(ruta)
+
+
+def _ruta_fuentes() -> Path:
+    return Path(VOLUMEN or Path(__file__).parent) / "ia_fuentes.json"
+
+
+def leer_fuentes() -> list[dict]:
+    """Mensajes de Discord (ej. el de roles de empresas) que la IA lee en vivo."""
+    ruta = _ruta_fuentes()
+    if not ruta.exists():
+        return []
+    try:
+        return json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def guardar_fuentes(lista: list[dict]) -> None:
+    ruta = _ruta_fuentes()
+    temporal = ruta.with_suffix(".tmp")
+    temporal.write_text(json.dumps(lista), encoding="utf-8")
+    temporal.replace(ruta)
+
+
+_cache_fuentes: tuple[float, str] = (0.0, "")
+
+
+async def texto_fuentes(guild: discord.Guild | None) -> str:
+    """Lee los mensajes guardados como fuente y cambia las menciones de rol por su nombre."""
+    global _cache_fuentes
+    ahora = asyncio.get_running_loop().time()
+    if ahora - _cache_fuentes[0] < 120 and _cache_fuentes[1]:
+        return _cache_fuentes[1]
+    bloques = []
+    for f in leer_fuentes():
+        try:
+            canal = client.get_channel(f["canal"]) or await client.fetch_channel(f["canal"])
+            m = await canal.fetch_message(f["mensaje"])
+        except discord.HTTPException:
+            log.warning("No pude leer la fuente %s", f)
+            continue
+        partes = [m.content] if m.content else []
+        partes += list(textos(m.components))
+        for e in m.embeds:
+            partes += [x for x in (e.title, e.description) if x]
+            partes += [f"{c.name}\n{c.value}" for c in e.fields]
+        texto = "\n".join(partes)
+        if guild:
+            texto = re.sub(r"<@&(\d+)>",
+                           lambda r: f"**{guild.get_role(int(r[1])).name}**" if guild.get_role(int(r[1])) else r[0],
+                           texto)
+        bloques.append(texto[:20000])
+    resultado = ("\nEMPRESAS Y OTROS DATOS (leídos del mensaje del servidor; cada rol es una empresa)\n"
+                 + "\n\n".join(bloques)) if bloques else ""
+    _cache_fuentes = (ahora, resultado)
+    return resultado
 
 
 def contexto_servidor(guild: discord.Guild | None) -> str:
@@ -132,9 +200,11 @@ def contexto_servidor(guild: discord.Guild | None) -> str:
     return "\n".join(lineas)
 
 
-def cargar_conocimiento_sat(guild: discord.Guild | None = None) -> str:
+def cargar_conocimiento_sat(guild: discord.Guild | None = None, fuentes: str = "") -> str:
     """Servidor + notas del staff + módulos internos (empresas, servicio, tickets)."""
     partes = [contexto_servidor(guild)]
+    if fuentes:
+        partes.append(fuentes)
 
     notas = leer_info()
     if notas:
@@ -194,7 +264,7 @@ async def consultar_gemini(pregunta: str, mensaje: discord.Message | None = None
         model="gemini-3.8-flash",
         contents=contenido,
         config={
-            "system_instruction": INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + cargar_conocimiento_sat(guild),
+            "system_instruction": INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + cargar_conocimiento_sat(guild, await texto_fuentes(guild)),
             "temperature": 0.7,
             "max_output_tokens": 1000,
         },
@@ -2073,6 +2143,24 @@ async def ia_editar(i: discord.Interaction, titulo: str):
     if not previo:
         return await i.response.send_message("No encontré esa información.", ephemeral=True)
     await i.response.send_modal(ModalInfo(previo))
+
+
+@ia_info.command(name="fuente", description="Hace que SAT AI lea un mensaje (ej. el de las empresas)")
+@app_commands.describe(enlace="Enlace del mensaje. Si ya estaba agregado, se quita")
+@app_commands.checks.has_permissions(manage_roles=True)
+async def ia_fuente(i: discord.Interaction, enlace: str):
+    r = re.search(r"channels/(\d+)/(\d+)/(\d+)", enlace)
+    if not r or int(r[1]) != i.guild_id:
+        return await i.response.send_message("Pega el enlace de un mensaje de este servidor.", ephemeral=True)
+    nueva = {"canal": int(r[2]), "mensaje": int(r[3])}
+    lista = leer_fuentes()
+    global _cache_fuentes
+    _cache_fuentes = (0.0, "")
+    if nueva in lista:
+        guardar_fuentes([x for x in lista if x != nueva])
+        return await i.response.send_message("Fuente quitada.", ephemeral=True)
+    guardar_fuentes(lista + [nueva])
+    await i.response.send_message("Listo, SAT AI leerá ese mensaje cada vez que responda.", ephemeral=True)
 
 
 @ia_info.command(name="ver", description="Muestra lo que le has enseñado a SAT AI")
