@@ -80,9 +80,10 @@ def vista_ticket(titulo: str, usuario: discord.abc.User, creado: int, respuestas
         "y seas atendido.**",
         accessory=discord.ui.Thumbnail(usuario.display_avatar.url)))
     caja.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
-    caja.add_item(discord.ui.TextDisplay("**• Estado del Ticket:**"))
-    caja.add_item(discord.ui.ActionRow(discord.ui.Button(
-        label="Pendiente", emoji="🟠", style=discord.ButtonStyle.secondary, disabled=True)))
+    caja.add_item(discord.ui.Section(
+        "**• Estado del Ticket:**",
+        accessory=discord.ui.Button(label="Pendiente", emoji="🟠",
+                                    style=discord.ButtonStyle.secondary, disabled=True)))
     caja.add_item(discord.ui.TextDisplay(
         "**• Tomado por:** N/A\n"
         f"**• Tiempo transcurrido total:** <t:{creado}:F> · <t:{creado}:R>\n"
@@ -154,11 +155,16 @@ async def reclamar_cb(i: discord.Interaction):
             if isinstance(it, discord.ui.TextDisplay) and "**• Tomado por:** N/A" in it.content:
                 it.content = it.content.replace(
                     "**• Tomado por:** N/A", f"**• Tomado por:** {i.user.mention} <t:{ahora}:R>")
-            elif isinstance(it, discord.ui.Button):
-                if it.disabled and it.label == "Pendiente":
-                    it.label, it.emoji = "En atención", "🟢"
-                elif getattr(it, "custom_id", None) == "tk:reclamar":
-                    it.label, it.disabled = "Reclamado", True
+            botones = [it]
+            if isinstance(it, discord.ui.Section):
+                botones.append(it.accessory)
+            for b in botones:
+                if not isinstance(b, discord.ui.Button):
+                    continue
+                if b.disabled and b.label == "Pendiente":
+                    b.label, b.emoji = "En atención", "🟢"
+                elif getattr(b, "custom_id", None) == "tk:reclamar":
+                    b.label, b.disabled = "Reclamado", True
         enlazar(v)
         await i.response.edit_message(view=v)
 
