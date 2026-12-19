@@ -1117,6 +1117,7 @@ class Bot(discord.Client):
         except discord.HTTPException:
             log.exception("No se pudieron registrar los comandos")
         self.tarea_estado = self.loop.create_task(rotar_estado())
+        self.tarea_estilo_nombre = self.loop.create_task(aplicar_estilo_nombre_sat())
         log.info("Paso 2: conectando a Discord")
 
     async def on_ready(self):
@@ -1145,6 +1146,40 @@ class Bot(discord.Client):
 
 
 client = Bot()
+
+
+# ───────────── ESTILO VISUAL DEL NOMBRE DEL BOT ─────────────
+async def aplicar_estilo_nombre_sat() -> None:
+    """
+    Aplica un degradado al nombre del bot dentro del servidor SAT.
+    Es una función no documentada oficialmente por Discord.
+    """
+    await client.wait_until_ready()
+
+    try:
+        ruta = discord.http.Route(
+            "PATCH",
+            "/guilds/{guild_id}/members/@me",
+            guild_id=GUILD_ID,
+        )
+        payload = {
+            "display_name_font_id": 11,  # Fuente predeterminada de Discord
+            "display_name_effect_id": 2,  # Degradado
+            "display_name_colors": [
+                int("006B9A", 16),  # Azul institucional SAT
+                int("35C5F4", 16),  # Celeste
+            ],
+        }
+
+        await client.http.request(ruta, json=payload)
+        log.info("Estilo degradado azul SAT aplicado al nombre del bot.")
+    except discord.HTTPException:
+        log.exception(
+            "Discord no permitió aplicar el estilo al nombre. "
+            "El resto del bot continuará funcionando."
+        )
+    except Exception:
+        log.exception("Error inesperado al aplicar el estilo del nombre SAT.")
 
 
 # ───────────── EDITOR /embed ─────────────
