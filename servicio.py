@@ -36,6 +36,10 @@ ROLES_EMPRESA = [1440386417741004833, 1575656798248243270]  # no escriben hasta 
 ACTIVIDAD_ABRE = (5, 10)    # sábado 10:00
 ACTIVIDAD_CIERRA = (6, 17)  # domingo 17:00
 
+NOMBRE_ACTIVO = "🟢┇𝖲𝖾𝗋𝗏𝗂𝖼𝗂𝗈-𝖠𝖼𝗍𝗂𝗏𝗈"
+NOMBRE_INACTIVO = "🔴┇𝖲𝖾𝗋𝗏𝗂𝖼𝗂𝗈 𝖨𝗇𝖺𝖼𝗍𝗂𝗏𝗈"
+MARCAS_SERVICIO = ("Servicio al Cliente Abierto", "Servicio al Cliente Cerrado", "Suspendida")
+
 MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto",
          "Septiembre", "Octubre", "Noviembre", "Diciembre"]
 FOOT = "-# Servicio de Administración Tributaria - 10:00 A.M. - 9:00 P.M."
@@ -43,7 +47,8 @@ FOOT = "-# Servicio de Administración Tributaria - 10:00 A.M. - 9:00 P.M."
 M = None  # módulo principal
 ARCHIVO: Path
 LOCK = asyncio.Lock()
-S = {"listo": False, "estado": None, "msg": None, "convo": None}   # servicio
+S = {"listo": False, "estado": None, "msg": None, "convo": None,   # servicio
+     "renombrando": False, "nombre_pedido": None, "reintento": 0}
 PANEL = {"id": None, "sig": None}
 MEMO: dict = {}                                                     # actividad
 
@@ -193,6 +198,50 @@ async def enviar_estado(estado: str, motivo: str = "") -> None:
     m = await canal.send(view=v, allowed_mentions=permitidos, **({"file": archivo} if archivo else {}))
     S.update(estado=estado, msg=m, convo=convo_abiertas())
     log.info("Servicio: anuncio '%s' enviado: %s", estado, m.jump_url)
+    await limpiar_anteriores(canal, m.id)  # en el canal solo queda el anuncio vigente
+    await asegurar_nombre()
+
+
+async def limpiar_anteriores(canal, conservar_id: int) -> None:
+    """Borra los anuncios de servicio anteriores (abierto, cerrado o suspendido)."""
+    async for m in canal.history(limit=50):
+        if m.id == conservar_id or m.author.id != M.client.user.id:
+            continue
+        txt = "".join(M.textos(m.components))
+        if any(marca in txt for marca in MARCAS_SERVICIO):
+            try:
+                await m.delete()
+            except discord.HTTPException:
+                log.warning("Servicio: no pude borrar el anuncio anterior %s", m.id, exc_info=True)
+
+
+async def _renombrar(canal, nuevo: str) -> None:
+    try:
+        await canal.edit(name=nuevo, reason="Estado del servicio al cliente")
+        log.info("Servicio: canal renombrado a %s", nuevo)
+    except discord.HTTPException:
+        log.warning("Servicio: no pude renombrar el canal (¿falta Gestionar canales?)", exc_info=True)
+        S["reintento"] = ahora().timestamp() + 300
+        S["nombre_pedido"] = None
+    finally:
+        S["renombrando"] = False
+
+
+async def asegurar_nombre() -> None:
+    """Pone 🟢 Servicio-Activo o 🔴 Servicio Inactivo según el estado actual."""
+    try:
+        if S["estado"] is None or S["renombrando"] or ahora().timestamp() < S["reintento"]:
+            return
+        nuevo = NOMBRE_ACTIVO if S["estado"] == "abierto" else NOMBRE_INACTIVO
+        canal = await canal_de(CANAL_SERVICIO)
+        if canal.name == nuevo or S["nombre_pedido"] == nuevo:
+            return
+        S["nombre_pedido"] = nuevo
+        S["renombrando"] = True
+        # En segundo plano: Discord limita los renombrados y no debe frenar el ciclo.
+        asyncio.create_task(_renombrar(canal, nuevo))
+    except Exception:
+        log.exception("Servicio: error al revisar el nombre del canal")
 
 
 async def refrescar_convocatorias() -> None:
@@ -224,6 +273,7 @@ async def detectar(t: datetime, st: dict) -> None:
             if marca in txt:
                 if estado == base and m.created_at >= inicio:
                     S.update(estado=estado, msg=m, convo=None)
+                    await limpiar_anteriores(canal, m.id)
                 return  # solo cuenta el anuncio más reciente
 
 
@@ -243,6 +293,7 @@ async def tick_servicio() -> None:
             await enviar_estado(querido, st["motivo"])
         elif S["estado"] in ("abierto", "cerrado") and S["msg"] and convo_abiertas() != S["convo"]:
             await refrescar_convocatorias()
+        await asegurar_nombre()
     await refrescar_panel()
 
 
