@@ -1151,7 +1151,7 @@ client = Bot()
 # ───────────── ESTILO VISUAL DEL NOMBRE DEL BOT ─────────────
 async def aplicar_estilo_nombre_sat() -> None:
     """
-    Aplica un degradado al nombre del bot dentro del servidor SAT.
+    Aplica el efecto Prism animado al nombre del bot dentro del servidor SAT.
     Es una función no documentada oficialmente por Discord.
     """
     await client.wait_until_ready()
@@ -1164,15 +1164,16 @@ async def aplicar_estilo_nombre_sat() -> None:
         )
         payload = {
             "display_name_font_id": 11,  # Fuente predeterminada de Discord
-            "display_name_effect_id": 2,  # Degradado
+            "display_name_effect_id": 7,  # Prism: degradado animado
             "display_name_colors": [
                 int("006B9A", 16),  # Azul institucional SAT
                 int("35C5F4", 16),  # Celeste
+                int("FFFFFF", 16),  # Blanco
             ],
         }
 
         await client.http.request(ruta, json=payload)
-        log.info("Estilo degradado azul SAT aplicado al nombre del bot.")
+        log.info("Estilo Prism animado azul, celeste y blanco aplicado al nombre del bot.")
     except discord.HTTPException:
         log.exception(
             "Discord no permitió aplicar el estilo al nombre. "
