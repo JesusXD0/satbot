@@ -93,6 +93,16 @@ ENTENDER A LA GENTE
 - Si el mensaje es solo el nombre de una empresa, cuenta lo que sepas de ella.
 - Nunca respondas que no entendiste si puedes deducir qué quisieron decir.
 
+EMPRESAS E INSTITUCIONES REALES
+- Muchas empresas del roleplay existen también en la vida real (por ejemplo Grupo Televisa).
+  Si preguntan por una, primero di lo que haya en el contexto sobre su versión en MXRP.
+- Si además es una empresa o institución real y puedes saber qué es (o la búsqueda en internet te
+  lo dice), añade en una o dos frases qué es en la vida real, dejando claro que eso es "en la
+  vida real" y que en MXRP puede ser distinto.
+- Si no está en el contexto pero es una empresa real conocida, di que en MXRP no la tienes
+  registrada, explica brevemente qué es en la vida real y sugiere el ticket de Creación de Empresa.
+- Nunca inventes datos de empresas reales. Si no estás seguro, dilo.
+
 INSTITUCIONES Y LINKS
 - Si en el contexto hay otras instituciones o servidores con su enlace, y alguien pregunta por
   ellas o pide el link, envíalo completo y tal cual aparece, sin cambiarlo ni acortarlo.
@@ -135,6 +145,7 @@ def guardar_info(lista: list[dict]) -> None:
     temporal = ruta.with_suffix(".tmp")
     temporal.write_text(json.dumps(lista, ensure_ascii=False, indent=1), encoding="utf-8")
     temporal.replace(ruta)
+    invalidar_cache()
 
 
 def _ruta_fuentes() -> Path:
@@ -157,6 +168,7 @@ def guardar_fuentes(lista: list[dict]) -> None:
     temporal = ruta.with_suffix(".tmp")
     temporal.write_text(json.dumps(lista), encoding="utf-8")
     temporal.replace(ruta)
+    invalidar_cache()
 
 
 _cache_fuentes: tuple[float, str] = (0.0, "")
@@ -310,17 +322,39 @@ async def contexto_completo(guild: discord.Guild | None) -> str:
     return texto
 
 
-async def _generar(contenido: str, sistema: str, extra: dict, espera: int) -> str:
+def invalidar_cache() -> None:
+    """Hace que la IA vuelva a leer lo que registraste en la siguiente respuesta."""
+    global _cache_contexto, _cache_fuentes
+    _cache_contexto = (0.0, "")
+    _cache_fuentes = (0.0, "")
+
+
+MODELO = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+MODELO_RESPALDO = os.getenv("GEMINI_MODEL_RESPALDO", "gemini-2.5-flash")
+SEGURIDAD = [{"category": c, "threshold": "BLOCK_ONLY_HIGH"} for c in (
+    "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT")]
+PIDE_INFO = re.compile(r"(qu[eé] es|qui[eé]n es|qui[eé]nes son|h[aá]blame|cu[eé]ntame|"
+                       r"inf(o|ormaci[oó]n) (de|sobre)|historia de|dime (de|sobre))", re.I)
+
+
+async def _generar(modelo: str, contenido: str, sistema: str, extra: dict, espera: int) -> str:
     respuesta = await asyncio.wait_for(
         gemini.aio.models.generate_content(
-            model="gemini-3.8-flash",
+            model=modelo,
             contents=contenido,
             config={"system_instruction": sistema, "temperature": 0.7,
-                    "max_output_tokens": 1500, **extra},
+                    "max_output_tokens": 1500, "safety_settings": SEGURIDAD, **extra},
         ),
         timeout=espera,
     )
-    return (respuesta.text or "").strip()
+    texto = (respuesta.text or "").strip()
+    if not texto:
+        motivo = ""
+        if getattr(respuesta, "candidates", None):
+            motivo = str(getattr(respuesta.candidates[0], "finish_reason", ""))
+        raise ValueError(f"respuesta vacía ({motivo or 'sin motivo'})")
+    return texto
 
 
 async def consultar_gemini(pregunta: str, mensaje: discord.Message | None = None) -> str:
@@ -336,17 +370,25 @@ async def consultar_gemini(pregunta: str, mensaje: discord.Message | None = None
                  + f"MENSAJE ACTUAL de {nombre}: {pregunta}")
 
     saludo = bool(SALUDO.fullmatch(pregunta.strip()))
+    busca_web = not saludo and bool(PIDE_INFO.search(pregunta))
     texto = ""
     try:
-        # Un saludo no necesita todo el contexto: así responde en segundos.
-        sistema = INSTRUCCIONES_SAT if saludo else INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + await contexto_completo(guild)
-        try:
-            texto = await _generar(contenido, sistema, {"thinking_config": {"thinking_level": "minimal"}}, 20)
-        except Exception as error:
-            log.warning("SAT AI intento 1 falló: %r", error)
-            # Segundo intento más ligero: instrucciones + servidor + empresas, sin archivos.
-            ligero = INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + contexto_servidor(guild) + await texto_fuentes(guild)
-            texto = await _generar(contenido, ligero, {}, 25)
+        completo = INSTRUCCIONES_SAT if saludo else INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + await contexto_completo(guild)
+        ligero = INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + contexto_servidor(guild) + await texto_fuentes(guild)
+        extra1 = {"thinking_config": {"thinking_level": "minimal"}}
+        if busca_web:
+            extra1 = {"tools": [{"google_search": {}}]}
+        intentos = [
+            (MODELO, completo, extra1, 30 if busca_web else 20),
+            (MODELO, ligero, {}, 20),
+            (MODELO_RESPALDO, ligero, {}, 20),
+        ]
+        for modelo, sistema, extra, espera in intentos:
+            try:
+                texto = await _generar(modelo, contenido, sistema, extra, espera)
+                break
+            except Exception as error:
+                log.warning("SAT AI falló con %s: %r", modelo, error)
     except Exception:
         log.exception("SAT AI no pudo responder")
     texto = formatear_respuesta(texto, guild)
@@ -2250,13 +2292,18 @@ async def ia_fuente(i: discord.Interaction, enlace: str):
 @ia_info.command(name="ver", description="Muestra lo que le has enseñado a SAT AI")
 @app_commands.checks.has_permissions(manage_roles=True)
 async def ia_ver(i: discord.Interaction):
-    lista = leer_info()
-    if not lista:
-        return await i.response.send_message("Aún no hay información agregada. Usa /ia-info agregar.",
-                                             ephemeral=True)
-    texto = "\n".join(f"**{n}.** {limpiar(x['titulo'])} · {len(x['texto'])} caracteres"
-                      for n, x in enumerate(lista, 1))
-    await i.response.send_message(texto[:1900], ephemeral=True)
+    await i.response.defer(ephemeral=True)
+    invalidar_cache()
+    notas = "\n".join(f"**{n}.** {limpiar(x['titulo'])} · {len(x['texto'])} caracteres"
+                      for n, x in enumerate(leer_info(), 1)) or "Ninguna todavía. Usa /ia-info agregar."
+    fuentes = leer_fuentes()
+    leido = await texto_fuentes(i.guild)
+    estado = (f"{len(fuentes)} conectada(s), {len(leido)} caracteres leídos."
+              if fuentes else "Ninguna conectada. Usa /ia-info fuente.")
+    previa = leido[:500].replace("```", "'")
+    await i.followup.send(
+        f"**Información agregada**\n{notas}\n\n**Fuentes (empresas)**\n{estado}\n```\n{previa}\n```"[:1900],
+        ephemeral=True)
 
 
 @ia_info.command(name="quitar", description="Quita información de SAT AI")
