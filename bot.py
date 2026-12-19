@@ -330,12 +330,45 @@ def invalidar_cache() -> None:
 
 
 MODELO = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-MODELO_RESPALDO = os.getenv("GEMINI_MODEL_RESPALDO", "gemini-2.5-flash")
+MODELO_RESPALDO = os.getenv("GEMINI_MODEL_RESPALDO", "gemini-3.5-flash-lite")
 SEGURIDAD = [{"category": c, "threshold": "BLOCK_ONLY_HIGH"} for c in (
     "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
     "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT")]
 PIDE_INFO = re.compile(r"(qu[eé] es|qui[eé]n es|qui[eé]nes son|h[aá]blame|cu[eé]ntame|"
                        r"inf(o|ormaci[oó]n) (de|sobre)|historia de|dime (de|sobre))", re.I)
+SALUDOS_LOCALES = [
+    "Qué tal, dime en qué te ayudo.",
+    "Hola, ¿qué se te ofrece?",
+    "Buenas, dime.",
+    "Hola, ¿en qué te puedo apoyar?",
+    "¿Qué tal? Cuéntame qué necesitas.",
+    "Buenas, ¿qué andas buscando hoy?",
+    "Hola, aquí andamos. ¿Qué necesitas?",
+    "Hola, bienvenido al :logoSAT: **SAT**. ¿En qué te ayudo?",
+]
+_ultimo_saludo = ""
+_agotado: dict[str, float] = {}  # modelo -> momento hasta el que no se vuelve a intentar
+
+
+def saludo_local() -> str:
+    """Los saludos simples se contestan sin gastar cuota del modelo."""
+    global _ultimo_saludo
+    _ultimo_saludo = random.choice([x for x in SALUDOS_LOCALES if x != _ultimo_saludo])
+    return _ultimo_saludo
+
+
+def pausar_modelo(modelo: str, error: Exception) -> None:
+    """Si el modelo no tiene cuota o no existe, no se insiste hasta pasado un rato."""
+    texto = str(error)
+    if "429" in texto or "RESOURCE_EXHAUSTED" in texto:
+        m = re.search(r"retryDelay['\"]?: ?['\"](\d+)s", texto)
+        segundos = min(int(m[1]) if m else 900, 900)
+    elif "404" in texto or "NOT_FOUND" in texto:
+        segundos = 3600
+    else:
+        return
+    _agotado[modelo] = asyncio.get_running_loop().time() + segundos
+    log.warning("SAT AI: se pausa %s por %s s (sin cuota o no disponible)", modelo, segundos)
 
 
 async def _generar(modelo: str, contenido: str, sistema: str, extra: dict, espera: int) -> str:
@@ -358,10 +391,12 @@ async def _generar(modelo: str, contenido: str, sistema: str, extra: dict, esper
 
 
 async def consultar_gemini(pregunta: str, mensaje: discord.Message | None = None) -> str:
+    guild = mensaje.guild if mensaje else None
+    if SALUDO.fullmatch(pregunta.strip()):
+        return formatear_respuesta(saludo_local(), guild)
     if gemini is None:
         raise RuntimeError("Falta configurar la variable GEMINI_API_KEY en Railway.")
 
-    guild = mensaje.guild if mensaje else None
     clave = (mensaje.channel.id, mensaje.author.id) if mensaje else (0, 0)
     historial = MEMORIA_IA.get(clave, [])
     previo = "".join(f"{quien}: {txt}\n" for quien, txt in historial)
@@ -369,26 +404,24 @@ async def consultar_gemini(pregunta: str, mensaje: discord.Message | None = None
     contenido = ((f"CONVERSACIÓN RECIENTE:\n{previo}\n" if previo else "")
                  + f"MENSAJE ACTUAL de {nombre}: {pregunta}")
 
-    saludo = bool(SALUDO.fullmatch(pregunta.strip()))
-    busca_web = not saludo and bool(PIDE_INFO.search(pregunta))
+    busca_web = bool(PIDE_INFO.search(pregunta))
     texto = ""
     try:
-        completo = INSTRUCCIONES_SAT if saludo else INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + await contexto_completo(guild)
+        completo = INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + await contexto_completo(guild)
         ligero = INSTRUCCIONES_SAT + "\n\nCONTEXTO\n" + contexto_servidor(guild) + await texto_fuentes(guild)
-        extra1 = {"thinking_config": {"thinking_level": "minimal"}}
-        if busca_web:
-            extra1 = {"tools": [{"google_search": {}}]}
         intentos = [
-            (MODELO, completo, extra1, 30 if busca_web else 20),
-            (MODELO, ligero, {}, 20),
+            (MODELO, completo, {"tools": [{"google_search": {}}]} if busca_web else {}, 30 if busca_web else 20),
             (MODELO_RESPALDO, ligero, {}, 20),
         ]
         for modelo, sistema, extra, espera in intentos:
+            if _agotado.get(modelo, 0) > asyncio.get_running_loop().time():
+                continue
             try:
                 texto = await _generar(modelo, contenido, sistema, extra, espera)
                 break
             except Exception as error:
                 log.warning("SAT AI falló con %s: %r", modelo, error)
+                pausar_modelo(modelo, error)
     except Exception:
         log.exception("SAT AI no pudo responder")
     texto = formatear_respuesta(texto, guild)
